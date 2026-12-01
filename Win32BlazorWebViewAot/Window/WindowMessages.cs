@@ -46,8 +46,12 @@ namespace Win32BlazorWebViewAot
 		public const uint TPM_RETURNCMD = 0x0100;
 		public const uint TPM_RIGHTBUTTON = 0x0002;
 
-		// WM_APP range: the first slot carries "work is queued on this thread" (see Win32MessageQueue).
+		// WM_APP range: the first slot carries "work is queued on this thread" (see Win32MessageQueue), the second carries
+		// "this window finished constructing" (see Win32Window.OnConstructed), the third "dispose of this window, which was
+		// asked for from another thread" (see Win32Window.Dispose).
 		public const uint WM_APP = 0x8000;
+		public const uint WM_CONSTRUCTED = WM_APP + 1;
+		public const uint WM_DISPOSE_REQUESTED = WM_APP + 2;
 	}
 
 	/// <summary>
@@ -123,7 +127,11 @@ namespace Win32BlazorWebViewAot
 		/// <summary>True when the low bit of wParam marks a minimized-size event (<c>SIZE_MINIMIZED</c>).</summary>
 		public static bool IsMinimizeSize(WPARAM wParam) => (uint)(wParam.Value & 0xFFFF) == 1;
 
-		/// <summary>The new DPI pair packed into <c>WM_DPICHANGED</c>'s wParam.</summary>
-		public static (int X, int Y) DevicePixelRatio(WPARAM wParam) => (ShortLow(wParam.Value), ShortHigh(wParam.Value));
+		/// <summary>
+		/// The new DPI of the window from <c>WM_DPICHANGED</c>'s wParam: the X-axis value in the low word, the Y-axis value in the
+		/// high one. These are DPI values (96, 120, 144, 192 …), not a scale factor — divide by 96 for that — and Windows reports the
+		/// same number in both words for a Windows app, so either half answers the question.
+		/// </summary>
+		public static (int X, int Y) NewDpi(WPARAM wParam) => (ShortLow(wParam.Value), ShortHigh(wParam.Value));
 	}
 }

@@ -1,0 +1,54 @@
+<Project>
+
+  <!--
+    Central package management: one version per NuGet package for every project in this repository.
+
+    Before this file, each project carried its own versions and they had already drifted — the samples pinned
+    Microsoft.Extensions.Logging.* at 10.0.0 while the library used 10.0.15 of the same servicing line. Nothing broke, but the
+    build then resolved two copies of the same family and no single file said which version was intended.
+
+    With CPM on, a <PackageReference> names the package and carries no Version; the number lives here only. Referencing a package
+    that is not listed fails the restore instead of silently picking something up, which is the point: every version choice becomes
+    one reviewable line.
+
+    Metadata that is not a version stays on the reference where it belongs (GeneratePathProperty, ExcludeAssets, PrivateAssets),
+    because those say how a project uses a package, not which build of it to take.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- Transitive pins are deliberately not centralised: this is one library plus its samples and tests, not a feed, and pinning
+         every transitive package here would turn each dependency update inside WebView2Aot into an edit in two places. -->
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup Label="What the library is built on">
+    <!-- Blazor Hybrid IPC (WebViewManager, RootComponent). Pinned to the servicing release the AOT verification runs against. -->
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebView" Version="10.0.15" />
+    <!-- Reads the static content this package embeds at publish time; see build/Win32BlazorWebViewAot.targets. -->
+    <PackageVersion Include="Microsoft.Extensions.FileProviders.Embedded" Version="10.0.15" />
+    <!-- The COM bindings for WebView2 (DirectN-based, no reflection). -->
+    <PackageVersion Include="WebView2Aot" Version="1.7.0" />
+    <!-- Only redistributed for its native WebView2Loader.dll; no managed asset reaches a consumer. Pinned, not floating: the
+         loader copies packed under runtimes/ are whatever this resolves to at pack time, so a wildcard would let two packs of
+         the same version carry different native bytes. -->
+    <PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+  <ItemGroup Label="Shared by samples and tests">
+    <!-- The Razor class library of the lifetime harness needs the component primitives without the WebView transport. -->
+    <PackageVersion Include="Microsoft.AspNetCore.Components.Web" Version="10.0.15" />
+    <!-- Logging providers the sample apps and the harness configure explicitly. Was 10.0.0 in the samples — that drift is what
+         this file exists to prevent; both now take the library's servicing release. -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.15" />
+    <!-- Used by the unit suite to stand a real content root on disk for host-page resolution tests. -->
+    <PackageVersion Include="Microsoft.Extensions.FileProviders.Physical" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup Label="Unit test tooling">
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageVersion Include="xunit" Version="2.9.2" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+</Project>

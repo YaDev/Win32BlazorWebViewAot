@@ -56,6 +56,9 @@ body {
 	margin-inline: auto;
 	padding: 1.25rem 1.5rem;
 	min-height: 0;
+	/* The page scrolls here, as one column of content: heading and cards move together while the status strip stays pinned.
+	   Height comes from the body row above, so this is a real scroll container rather than the document growing past the window. */
+	overflow-y: auto;
 }
 
 .masthead h1 {
@@ -79,7 +82,9 @@ body {
 	grid-auto-rows: minmax(min-content, 1fr);
 	gap: .75rem;
 	min-height: 0;
-	overflow: auto;
+	/* No scrollbar of its own — the shell above is the single scroller, so a tall card grows the page instead of trapping
+	   a second scroll area inside it. */
+	overflow: visible;
 	padding-bottom: .25rem;
 }
 
@@ -219,3 +224,35 @@ code {
 	Deliberately no .titlebar rules: this window has a native caption, so the page draws no chrome and there is nothing to
 	drag or click on. The borderless sample keeps that block (mousedown -> Win32Window.BeginDrag plus caption buttons).
 */
+
+/*
+	The page draws its own scrollbar. Left alone, WebView2 paints the Windows bar here — light gray, opaque track, arrow
+	buttons at both ends — which belongs to a different design language than this one. These pseudo-elements are what
+	Chromium honours; `scrollbar-color` and `scrollbar-width` stay out of this file because setting either to a value
+	other than auto makes Chromium 121 and later ignore every rule below instead.
+*/
+::-webkit-scrollbar { width: 12px; height: 12px; }
+
+::-webkit-scrollbar-button { display: none; }
+
+::-webkit-scrollbar-track { background: transparent; }
+
+/*
+	Where a vertical and a horizontal bar meet, Chromium fills the corner with its own light surface unless this is
+	set — an opaque square sitting inside a page that has no such colour.
+*/
+::-webkit-scrollbar-corner { background: transparent; }
+
+/*
+	A pill inset from the window edge: the transparent border keeps the visible ink near 6 px while the 12 px gutter stays
+	reserved, so there is a strip wide enough to grab. White-alpha ink reads on a dark surface without a second value per
+	theme, and the accent colour stays reserved for actions and focus, as elsewhere here.
+*/
+::-webkit-scrollbar-thumb {
+	background: rgba(255, 255, 255, .24);
+	border: 3px solid transparent;
+	border-radius: 999px;
+	background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .36); }

@@ -25,8 +25,10 @@ namespace Win32BlazorWebViewAot
 		[LoggerMessage(6, LogLevel.Trace, "Sending response content for '{uri}' with status {statusCode}", EventName = nameof(ResponseContentBeingSent))]
 		public static partial void ResponseContentBeingSent(this ILogger logger, string? uri, int statusCode);
 
-		[LoggerMessage(7, LogLevel.Warning, "No content found for request '{uri}'", EventName = nameof(ResponseContentNotFound))]
-		public static partial void ResponseContentNotFound(this ILogger logger, string? uri);
+		// Not a warning: inside the application's own origin the content provider always answers, with its own 404 page where there is
+		// no file, so the only requests that get this far are ones for somebody else's origin. Those are the browser's business.
+		[LoggerMessage(7, LogLevel.Debug, "Request for '{uri}' is outside the application origin; leaving it to the browser", EventName = nameof(RequestOutsideAppOrigin))]
+		public static partial void RequestOutsideAppOrigin(this ILogger logger, string? uri);
 
 		[LoggerMessage(8, LogLevel.Debug, "Navigation to '{uri}' will {strategy}", EventName = nameof(NavigationEvent))]
 		public static partial void NavigationEvent(this ILogger logger, Uri uri, UrlLoadingStrategy strategy);
@@ -42,5 +44,16 @@ namespace Win32BlazorWebViewAot
 
 		[LoggerMessage(12, LogLevel.Error, "Failed to create the WebView2 environment. Is the WebView2 Runtime installed?", EventName = nameof(FailedToCreateWebView2Environment))]
 		public static partial void FailedToCreateWebView2Environment(this ILogger logger);
+
+		[LoggerMessage(13, LogLevel.Debug, "Not reporting a {exceptionType} from work that raced shutdown: {reason}", EventName = nameof(IgnoringShutdownRace))]
+		public static partial void IgnoringShutdownRace(this ILogger logger, Exception exception, string exceptionType, string reason);
+
+		// Teardown failures are the ones an application cannot see any other way: nobody awaits them, so without this entry a
+		// view that never finished releasing its browser leaves nothing behind but a window that closed.
+		[LoggerMessage(14, LogLevel.Error, "The view failed to tear down; the window closes anyway", EventName = nameof(ViewTeardownFailed))]
+		public static partial void ViewTeardownFailed(this ILogger logger, Exception exception);
+
+		[LoggerMessage(15, LogLevel.Debug, "Dropped the disposal of a view whose thread's queue had already completed", EventName = nameof(ViewDisposalDropped))]
+		public static partial void ViewDisposalDropped(this ILogger logger);
 	}
 }

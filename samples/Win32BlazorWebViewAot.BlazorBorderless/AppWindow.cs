@@ -11,7 +11,6 @@ namespace Win32BlazorWebViewAot.BlazorBorderless {
 	public sealed class AppWindow
 	{
 		private Win32Window? _window;
-		private bool _isMaximized;
 
 		internal void Attach(Win32Window window) => _window = window;
 
@@ -25,7 +24,11 @@ namespace Win32BlazorWebViewAot.BlazorBorderless {
 
 		public void Close() => _window?.Close();
 
-		/// <summary>Maximizes to the work area, or restores when already maximized (title-bar double-click).</summary>
+		/// <summary>
+		/// Maximizes to the work area, or restores when already maximized. The state is read from Windows rather than
+		/// cached: the caption's double-click toggles it inside the library, and Win+Up does too, so any flag kept here
+		/// would drift out of step with the window.
+		/// </summary>
 		public void ToggleMaximize()
 		{
 			if (_window is null)
@@ -33,7 +36,7 @@ namespace Win32BlazorWebViewAot.BlazorBorderless {
 				return;
 			}
 
-			if (_isMaximized)
+			if (_window.IsMaximized)
 			{
 				_window.Restore();
 			}
@@ -41,8 +44,6 @@ namespace Win32BlazorWebViewAot.BlazorBorderless {
 			{
 				_window.Maximize();
 			}
-
-			_isMaximized = !_isMaximized;
 		}
 	}
 }

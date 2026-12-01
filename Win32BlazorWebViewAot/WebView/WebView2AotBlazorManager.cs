@@ -1,9 +1,8 @@
 // The Blazor half of a composition-hosted window: the transport between Microsoft's WebViewManager and the browser —
 // outgoing PostWebMessageAsString, incoming WebMessageReceived, and answers served without an HTTP server.
-// It borrows the browser from CompositionWebViewHost and never disposes it; see "Layers" in doc/DESIGN.md.
+// It borrows the browser from CompositionWebViewHost and never disposes it; see "Layers" in docs/DESIGN.md.
 
 using System.Reflection;
-using System.Text.Json;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -49,8 +48,11 @@ namespace Win32BlazorWebViewAot
 		private readonly Action<BlazorWebViewInitializingEventArgs>? _blazorWebViewInitializing;
 		private readonly Action<BlazorWebViewInitializedEventArgs>? _blazorWebViewInitialized;
 		private readonly BlazorWebViewDeveloperTools _developerTools;
-		private readonly WebView2Settings _webViewSettings;
 		private readonly IServiceProvider _services;
+
+		// The same dispatcher the base class was handed, kept under its concrete type so work this manager drops on purpose can
+		// be watched. Null only if someone ever gives us a dispatcher of their own, in which case failures are nobody's.
+		private readonly Win32Dispatcher? _dispatcher;
 
 		// Calls we forwarded to JavaScript that it never answered. When the browser goes away its replies can no longer
 		// arrive, and Microsoft's renderer only refuses NEW calls at teardown — in-flight ones would hang their awaiters
@@ -97,13 +99,13 @@ namespace Win32BlazorWebViewAot
 
 			_host = host;
 			_services = services;
+			_dispatcher = dispatcher as Win32Dispatcher;
 			_logger = logger;
 			_contentRootRelativeToAppRoot = contentRootRelativeToAppRoot ?? string.Empty;
 			_urlLoading = urlLoading;
 			_blazorWebViewInitializing = blazorWebViewInitializing;
 			_blazorWebViewInitialized = blazorWebViewInitialized;
 			_developerTools = services.GetRequiredService<BlazorWebViewDeveloperTools>();
-			_webViewSettings = services.GetRequiredService<WebView2Settings>();
 		}
 
 		/// <summary>The environment in use, or <see langword="null"/> before startup completed.</summary>
@@ -126,8 +128,16 @@ namespace Win32BlazorWebViewAot
 
 		private async Task InitializeCoreAsync(CancellationToken cancellationToken)
 		{
-			var initializingArgs = new BlazorWebViewInitializingEventArgs();
+			// The instance in dependency injection is the application's template, shared by every window, so this view works on a copy
+			// of it. Developer tools unlock two settings at once: the console itself, and the accelerator keys it needs — F12 is one of
+			// the browser accelerator keys, so leaving those off would keep the console shut. Both go on the copy; writing them into the
+			// template used to switch developer tools on for every later window in the process.
+			var initializingArgs = new BlazorWebViewInitializingEventArgs(
+				_services.GetRequiredService<WebView2Settings>().WithDeveloperTools(_developerTools.Enabled));
 			_blazorWebViewInitializing?.Invoke(initializingArgs);
+
+			// Read back after the handler ran: an application may assign a settings object of its own rather than edit this one.
+			var viewSettings = initializingArgs.Settings;
 
 			EnsureWebView2LoaderInitialized();
 
@@ -146,16 +156,12 @@ namespace Win32BlazorWebViewAot
 			var controller = _host.Controller ?? throw new InvalidOperationException("The browser controller was not created.");
 
 			// Settings first: the initialized event is the application's chance to override them.
-			// Developer tools unlock two browser settings at once: the console itself, and the accelerator keys it
-			// needs — F12 is one of the browser accelerator keys, so leaving those off would keep the console shut.
-			_webViewSettings.AreDevToolsEnabled |= _developerTools.Enabled;
-			_webViewSettings.AreBrowserAcceleratorKeysEnabled |= _developerTools.Enabled;
-			_webViewSettings.Apply(controller, webView);
+			viewSettings.Apply(controller, webView);
 
 			_blazorWebViewInitialized?.Invoke(new BlazorWebViewInitializedEventArgs(
 				_environment, controller, webView, _host.CompositionController));
 
-			_navigationHandler = new WebView2NavigationHandler(AppOriginUri, _logger, _urlLoading, _webViewSettings.ExternalLaunchSchemes);
+			_navigationHandler = new WebView2NavigationHandler(AppOriginUri, _logger, _urlLoading, viewSettings.ExternalLaunchSchemes);
 			_resourceHandler = new WebView2ResourceHandler(this, _environment, _logger);
 
 			// One registration object for the lifetime of the browser: dropping it earlier would silently unsubscribe.
@@ -165,7 +171,8 @@ namespace Win32BlazorWebViewAot
 			_webViewEvents.NewWindowRequested += OnNewWindowRequested;
 			_webViewEvents.ProcessFailed += OnProcessFailed;
 
-			WebView2ResourceHandler.RegisterFilter(webView);
+			// Only this app's own origin: everything else the page asks for belongs to the network and must not come near managed code.
+			WebView2ResourceHandler.RegisterFilter(webView, AppOriginUri);
 
 			// The adapter has to exist before the document's own scripts run, hence "document created" rather than an
 			// EvaluateScript after navigation. Register it before the first message can possibly arrive.
@@ -223,7 +230,10 @@ namespace Win32BlazorWebViewAot
 				return;
 			}
 
-			_ = Dispatcher.InvokeAsync(() =>
+			// Blazor's navigation call is fire-and-forget by contract, so nobody can await what this dispatches. Watched the way
+			// every other unawaited task here is watched: a real failure reaches the application instead of the finalizer queue,
+			// while a queue that closed mid-flight stays excused as teardown.
+			var navigation = Dispatcher.InvokeAsync(() =>
 			{
 				if (_isDisposed || _isBrowserClosed || _host.WebView is not { } webView)
 				{
@@ -233,6 +243,8 @@ namespace Win32BlazorWebViewAot
 				_logger.NavigatingToUri(absoluteUri);
 				ThrowUnlessBrowserClosed(webView.Navigate(absoluteUri.AbsoluteUri, throwOnError: false));
 			});
+
+			_dispatcher?.ObserveUnawaited(navigation);
 		}
 
 		/// <inheritdoc />
@@ -288,7 +300,9 @@ namespace Win32BlazorWebViewAot
 		/// <summary>
 		/// Answers every still-pending call into JavaScript with a failure, so its awaiter unwinds instead of hanging on a
 		/// reply the dead browser can no longer send. Injects the same frames the page would have sent, through the normal
-		/// receive path; the inline UI-thread dispatcher drains them before this returns.
+		/// receive path; the inline UI-thread dispatcher drains them before this returns. Blazor leaves in-flight calls pending when a
+		/// runtime disconnects — dotnet/aspnetcore#70392, open as of 2026-11 — so this is the only thing that unwinds them; if that
+		/// lands upstream, this method and <see cref="BlazorIpcFrame"/> can both go away.
 		/// </summary>
 		private void ReleasePendingJsInteropCalls()
 		{
@@ -306,21 +320,15 @@ namespace Win32BlazorWebViewAot
 
 			foreach (var callId in abandoned)
 			{
-				// The payload DotNetDispatcher.EndInvokeJS expects from the page: [callId, wasSuccessful, resultOrException].
-				var invocationResult = string.Concat("[", callId.ToString(), ",false,\"", InteropFaultDetail, "\"]");
-
-				// The framed message as blazor.webview.js would send it: type name first, then the transport's own envelope.
-				// JsonEncodedText escapes the payload without reflection, so this stays NativeAOT-safe.
-				var frame = string.Concat("__bwv:[\"EndInvokeJS\",", callId.ToString(), ",false,\"", JsonEncodedText.Encode(invocationResult).ToString(), "\"]");
-
-				MessageReceived(AppOriginUri, frame);
+				// The frame itself is built by BlazorIpcFrame — the one place that spells out the private wire format.
+				MessageReceived(AppOriginUri, BlazorIpcFrame.CreateEndInvokeJs(callId, InteropFaultDetail));
 			}
 		}
 
 		/// <summary>Records a call we forwarded to JavaScript, so teardown can answer it if the browser never will.</summary>
 		private void TrackPendingJsCall(string message)
 		{
-			if (TryReadLeadingCallId(message, "BeginInvokeJS", out var callId))
+			if (BlazorIpcFrame.TryReadCallId(message, BlazorIpcFrame.BeginInvokeJsType, out var callId))
 			{
 				lock (_pendingJsLock)
 				{
@@ -332,37 +340,13 @@ namespace Win32BlazorWebViewAot
 		/// <summary>Forgets a call JavaScript answered normally, so teardown does not answer it twice.</summary>
 		private void CompletePendingJsCall(string message)
 		{
-			if (TryReadLeadingCallId(message, "EndInvokeJS", out var callId))
+			if (BlazorIpcFrame.TryReadCallId(message, BlazorIpcFrame.EndInvokeJsType, out var callId))
 			{
 				lock (_pendingJsLock)
 				{
 					_pendingJsCallIds.Remove(callId);
 				}
 			}
-		}
-
-		/// <summary>
-		/// Reads the call id from a framed Blazor IPC message shaped like <c>__bwv:["TypeName",123,...</c>. Hand-rolled
-		/// because a full JSON parse of every frame — most of which are render batches — would cost more than tracking.
-		/// </summary>
-		private static bool TryReadLeadingCallId(string message, string typeName, out long callId)
-		{
-			var prefix = string.Concat("__bwv:[\"", typeName, "\",");
-			if (!message.StartsWith(prefix, StringComparison.Ordinal))
-			{
-				callId = 0;
-				return false;
-			}
-
-			var start = prefix.Length;
-			var end = start;
-			while (end < message.Length && char.IsAsciiDigit(message[end]))
-			{
-				end++;
-			}
-
-			callId = 0;
-			return end > start && long.TryParse(message.AsSpan(start, end - start), out callId);
 		}
 
 		/// <summary>
@@ -424,6 +408,15 @@ namespace Win32BlazorWebViewAot
 			}
 
 			if (sourceUri is null || message is null || !Uri.TryCreate(sourceUri, UriKind.Absolute, out var source))
+			{
+				return;
+			}
+
+			// The origin test comes before the bookkeeping below, not after it. The base class refuses messages from documents this
+			// app does not own, but it cannot protect a record that is ours: forgetting a pending call on a stranger's word
+			// leaves its awaiter with no reply coming from teardown either, which is how an abandoned await turns into a hang at
+			// shutdown. Same predicate as the base class uses, applied one step earlier.
+			if (!AppOriginUri.IsBaseOf(source))
 			{
 				return;
 			}
@@ -512,8 +505,8 @@ namespace Win32BlazorWebViewAot
 					return;
 				}
 
-				// Then this assembly, which carries the publish architecture's loader as a resource so an AOT app can ship one
-				// file. Tried last: an application's own copy is the one it chose, and its version wins.
+				// Then this assembly, tried last on purpose: an application's own copy — loose beside the executable, or the one
+				// architecture the build embedded for its RuntimeIdentifier — is the copy that was chosen, and its version wins.
 				WebView2Utilities.Initialize(typeof(WebView2AotBlazorManager).Assembly, throwOnError: true);
 			}
 		}

@@ -12,17 +12,21 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <Platforms>x64;x86;ARM64</Platforms>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>false</ImplicitUsings>
     <RootNamespace>Win32BlazorWebViewAot.HtmlBorderless</RootNamespace>
     <AssemblyName>Win32BlazorWebViewAot.HtmlBorderless</AssemblyName>
-    <IsPackable>false</IsPackable>
-    <LangVersion>latest</LangVersion>
+
+    <!--
+      The app icon in one line: the build sends it to the exe's native resources (Explorer, and the taskbar entry a borderless
+      window still gets) and embeds it for WindowIcon.FromApplication(). See samples/Win32BlazorWebViewAot.Blazor for setting
+      Win32Window.Icon from C# at runtime.
+    -->
+    <Win32BlazorWebViewAotIcon>assets\app.ico</Win32BlazorWebViewAotIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Win32BlazorWebViewAot\Win32BlazorWebViewAot.csproj" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
   </ItemGroup>
 
   <ItemGroup>

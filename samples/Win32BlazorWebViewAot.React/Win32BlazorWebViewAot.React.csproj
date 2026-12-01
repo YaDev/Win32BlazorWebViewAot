@@ -1,0 +1,114 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A React application in a borderless window. Vite bundles WebApp/ (TypeScript + JSX) into wwwroot/, and the .NET side is the
+    same host as every other sample: no Razor, no components, no server. The page draws its own title bar and drives the native
+    window through chrome.webview.postMessage; calls that want a value back go to DotNetBridge.cs over DotNet.invokeMethodAsync.
+
+    Node.js 20 or later is therefore needed to build this sample, which no other project in this repository requires. Skip it with
+    `dotnet build /p:SkipWebAppBuild=true` — useful when only the C# changed, since the previous bundle stays in wwwroot/.
+  -->
+
+  <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.props" />
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Platforms>x64;x86;ARM64</Platforms>
+    <ImplicitUsings>false</ImplicitUsings>
+    <RootNamespace>Win32BlazorWebViewAot.React</RootNamespace>
+    <AssemblyName>Win32BlazorWebViewAot.React</AssemblyName>
+
+    <!-- The web app is built by npm, not by the SDK: nothing under WebApp\ may become compile input or output. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);WebApp\**</DefaultItemExcludes>
+
+    <SkipWebAppBuild Condition="'$(SkipWebAppBuild)' == ''">false</SkipWebAppBuild>
+
+    <!-- Where the page's source lives, and where vite writes. Both are relative to this project. -->
+    <WebAppDirectory>WebApp\</WebAppDirectory>
+    <SiteDirectory>wwwroot</SiteDirectory>
+
+    <!--
+      The app icon in one line: the build sends it to the exe's native resources (Explorer, and the taskbar entry a borderless
+      window still gets) and embeds it for WindowIcon.FromApplication(). See samples/Win32BlazorWebViewAot.Blazor for setting
+      Win32Window.Icon from C# at runtime.
+    -->
+    <Win32BlazorWebViewAotIcon>assets\app.ico</Win32BlazorWebViewAotIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Win32BlazorWebViewAot\Win32BlazorWebViewAot.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+  </ItemGroup>
+
+  <!-- WebApp sources stay visible in the IDE without joining the build. -->
+  <ItemGroup>
+    <None Include="WebApp\**" Exclude="WebApp\node_modules\**;WebApp\.install-stamp;WebApp\package-lock.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+
+    <!--
+      The page's source is an input to the build even though no compiler here reads it: edit a component and F5 has to relaunch
+      with a fresh bundle instead of deciding nothing changed. Declared at evaluation time, because the up-to-date check runs
+      before any target body — items added from inside a target are too late to be seen by it.
+    -->
+    <UpToDateCheckInput Include="$(WebAppDirectory)src\**" Set="webapp" />
+    <UpToDateCheckInput Include="$(WebAppDirectory)index.html;$(WebAppDirectory)vite.config.ts;$(WebAppDirectory)tsconfig.json" Set="webapp" />
+  </ItemGroup>
+
+  <!--
+    ============================ npm, driven by MSBuild ============================
+
+    Two things about ordering are easy to get wrong here, and both fail quietly rather than loudly.
+
+    1. A `<Content Include="wwwroot\**">` written in an ItemGroup is expanded when the project is *evaluated*, which happens
+       before any target runs. On a clean clone there is no wwwroot yet — npm creates it during the build — so that item list is
+       empty, nothing is copied to the output folder, and the app starts with an empty window while every build stays green. The
+       items are therefore added by the NpmBuild target below, after the bundle exists.
+
+    2. The bundle has to exist before anything reads wwwroot: before AssignTargetPaths (which decides what travels to bin/), and
+       before Win32BlazorWebViewAotEmbedContentFolder in the library's targets (which globs it on a publish). PrepareForBuild is
+       upstream of both, so that is where this hooks in.
+
+    Both targets are incremental: npm install only re-runs when package-lock.json is newer than its stamp, and vite build only
+    when a source file is newer than its. Without that, every F5 would rebuild the page.
+  -->
+
+  <Target Name="NpmInstall" BeforeTargets="NpmBuild"
+          Condition="'$(SkipWebAppBuild)' != 'true'"
+          Inputs="$(WebAppDirectory)package-lock.json"
+          Outputs="$(WebAppDirectory).install-stamp">
+    <Message Importance="High" Text="React sample: npm install (package-lock.json is newer than the stamp)." />
+    <Exec Command="npm install" WorkingDirectory="$(WebAppDirectory)" />
+    <Touch Files="$(WebAppDirectory).install-stamp" AlwaysCreate="true" />
+  </Target>
+
+  <!--
+    The bundle's own index.html is the up-to-date marker, which removes the need for a stamp file: vite rewrites it on every
+    build, and emptyOutDir deletes it first, so deleting wwwroot — by hand or otherwise — is automatically enough to make the next
+    build regenerate it. A separate stamp would have had to live inside wwwroot to get that behaviour, and everything in that folder
+    ships: the library's embed target globs it whole, so a bookkeeping file would end up as a resource served at /.vite-stamp.
+  -->
+  <Target Name="NpmBuild" BeforeTargets="PrepareForBuild" DependsOnTargets="NpmInstall"
+          Condition="'$(SkipWebAppBuild)' != 'true'"
+          Inputs="@(UpToDateCheckInput)"
+          Outputs="$(SiteDirectory)\index.html">
+    <Message Importance="High" Text="React sample: npm run build (WebApp is newer than $(SiteDirectory))." />
+    <Exec Command="npm run build" WorkingDirectory="$(WebAppDirectory)" />
+  </Target>
+
+  <!--
+    Shipping the page is a separate step from building it, so that `/p:SkipWebAppBuild=true` skips vite without skipping the
+    bundle that is already there. The items are added here rather than in an ItemGroup above because that wildcard would be
+    expanded at evaluation time, when a clean clone has no wwwroot to expand into.
+  -->
+  <Target Name="AddSiteContent" BeforeTargets="AssignTargetPaths" DependsOnTargets="NpmBuild">
+    <ItemGroup Condition="Exists('$(SiteDirectory)')">
+      <Content Include="$(SiteDirectory)\**\*" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <Warning Condition="!Exists('$(SiteDirectory)')"
+             Text="React sample: $(SiteDirectory) does not exist, so the window will open empty. Run npm install and npm run build in $(WebAppDirectory), or build without /p:SkipWebAppBuild=true." />
+  </Target>
+
+  <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />
+
+</Project>

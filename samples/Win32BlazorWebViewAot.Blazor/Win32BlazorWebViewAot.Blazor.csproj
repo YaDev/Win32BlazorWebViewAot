@@ -11,11 +11,16 @@
     <OutputType>WinExe</OutputType>
     <!-- Same floor as the library: the window uses the projected Windows.UI.Composition types. -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
     <RootNamespace>Win32BlazorWebViewAot.Blazor</RootNamespace>
     <AssemblyName>Win32BlazorWebViewAot.Blazor</AssemblyName>
+
+    <!--
+      One line for the whole icon story: the build wiring sends this .ico to the exe's native resources (Explorer, and the
+      title-bar/taskbar fallback) and embeds it under WindowIcon.ApplicationResourceName, so WindowIcon.FromApplication()
+      finds it even in a single-file publish. A window wanting an icon other than the app's sets Win32Window.Icon directly.
+    -->
+    <Win32BlazorWebViewAotIcon>assets\app.ico</Win32BlazorWebViewAotIcon>
 
     <!--
       Publish with -p:PublishAot=true to exercise the Native AOT path. Kept off for a normal build so the
@@ -27,6 +32,14 @@
     <!-- The sample is a test surface, not shipped API: analyzer noise from Razor-generated code is not actionable here. -->
     <NoWarn>$(NoWarn);BL0200;CS1591</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      A second icon for the runtime-swap demo (DotNetBridge.ToggleWindowIcon): embedded under its own logical name, so it is
+      a WindowIcon.FromEmbeddedResource away in Debug, AOT and single-file alike.
+    -->
+    <EmbeddedResource Include="assets\window.ico" LogicalName="sample.window.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Win32BlazorWebViewAot\Win32BlazorWebViewAot.csproj" />
@@ -43,8 +56,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
   </ItemGroup>
 
   <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />

@@ -1,6 +1,7 @@
 // One window class per process, one WNDPROC, and a table that routes a message back to the managed window that owns
-// the HWND. The delegate is rooted statically: it is handed to Windows as a raw function pointer, so nothing else in
-// the runtime keeps it alive.
+// the HWND. The procedure itself is a static [UnmanagedCallersOnly] entry point rather than a delegate: a delegate has to be
+// rooted for as long as Windows holds its address, and a class registered once per process outlives every object that could
+// have owned it — so there would be nothing to keep the pointer valid if the root ever went away.
 
 namespace Win32BlazorWebViewAot
 {
@@ -15,14 +16,14 @@ namespace Win32BlazorWebViewAot
 		private static readonly Lock Gate = new();
 		private static readonly Dictionary<nint, Win32Window> Instances = new();
 
-		// The window being created. CreateWindowExW sends WM_CREATE / WM_NCCALCSIZE synchronously, before it has a
-		// handle to return and therefore before the HWND can be mapped; creation is serialized on the creating thread,
-		// so exactly one window can be in this state at a time.
+		// The window being created. CreateWindowExW sends WM_NCCREATE / WM_GETMINMAXINFO / WM_NCCALCSIZE / WM_CREATE
+		// synchronously, before it has a handle to return and therefore before the HWND can be mapped; creation is serialized
+		// on the creating thread, so exactly one window can be in this state at a time. Consulted for those messages ONLY,
+		// and only when the handle is not in the table: a message naming a window that already exists belongs to that window,
+		// whatever else is mid-creation on the thread.
 		[ThreadStatic]
 		private static Win32Window? _creating;
 
-		// Rooted: Windows calls through this pointer for as long as any window of the class exists.
-		private static WNDPROC? _wndProc;
 		private const nint IdcArrow = 32512;
 		private static ushort _classAtom;
 		private static HINSTANCE _module;
@@ -34,7 +35,7 @@ namespace Win32BlazorWebViewAot
 		/// Registers the window class once per process.
 		/// </summary>
 		/// <exception cref="InvalidOperationException">The class could not be registered.</exception>
-		public static void EnsureRegistered()
+		public static unsafe void EnsureRegistered()
 		{
 			lock (Gate)
 			{
@@ -44,13 +45,14 @@ namespace Win32BlazorWebViewAot
 				}
 
 				_module = (HINSTANCE)(nint)Native.GetModuleHandleW(default);
-				_wndProc = new WNDPROC(WndProc);
 
 				var className = NativeText.From(ClassName);
 				var windowClass = new WNDCLASSW
 				{
 					style = WNDCLASS_STYLES.CS_HREDRAW | WNDCLASS_STYLES.CS_VREDRAW,
-					lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
+					// A static unmanaged entry point, not a delegate: there is no managed object whose collection would leave
+					// Windows holding a pointer into freed memory (see the class remarks).
+					lpfnWndProc = (nint)(delegate* unmanaged[Stdcall]<HWND, uint, WPARAM, LPARAM, LRESULT>)&WndProc,
 					cbClsExtra = 0,
 					cbWndExtra = 0,
 					hInstance = _module,
@@ -104,22 +106,67 @@ namespace Win32BlazorWebViewAot
 			}
 		}
 
+		/// <summary>
+		/// Finds the managed window a pumped message belongs to. A message loop takes messages for every window of its thread,
+		/// and some arrive carrying a child or owned handle, so the handle is walked up to its root owner before the table is
+		/// consulted — that is the window whose browser, if any, gets first refusal on the keystroke.
+		/// </summary>
+		/// <returns>The owning window, or <see langword="null"/> for a thread message or a handle this library does not know.</returns>
+		public static Win32Window? Resolve(HWND hwnd)
+		{
+			if (hwnd.Value == 0)
+			{
+				return null;
+			}
+
+			var root = Native.GetAncestor(hwnd, GET_ANCESTOR_FLAGS.GA_ROOTOWNER);
+			lock (Gate)
+			{
+				if (Instances.TryGetValue(root.Value, out var owner))
+				{
+					return owner;
+				}
+
+				// A message raised before the root was mapped still names the handle it came from.
+				return Instances.TryGetValue(hwnd.Value, out var direct) ? direct : null;
+			}
+		}
+
+		/// <summary>
+		/// The messages <c>CreateWindowExW</c> sends before it can return a handle. Nothing else arrives in that window: the
+		/// library never passes <c>WS_VISIBLE</c>, so no paint or move traffic joins the creation sequence.
+		/// </summary>
+		/// <remarks>
+		/// Routing by <c>GWLP_USERDATA</c> would remove the table lookup from every message, but user32 exports only the
+		/// 32-bit <c>Get/SetWindowLongW</c> on win-x86 — where this library is supported — so a pointer cannot be stored there
+		/// portably. The uncontended lock is the cheaper price.
+		/// </remarks>
+		private static bool IsCreationMessage(uint message) =>
+			message == MessageDecoder.WM_NCCREATE
+			|| message == MessageDecoder.WM_GETMINMAXINFO
+			|| message == MessageDecoder.WM_NCCALCSIZE
+			|| message == MessageDecoder.WM_CREATE;
+
+		// Stdcall because Windows is the caller and user32 says so: Winapi on x86 means stdcall, and this library ships win-x86.
+		[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 		private static LRESULT WndProc(HWND hwnd, uint message, WPARAM wParam, LPARAM lParam)
 		{
-			var window = _creating;
-			if (window is not null)
+			// The table first. A message that names a window which already exists belongs to that window and nobody else —
+			// consulting the window under construction ahead of the table handed such messages to it instead, and adopting the
+			// handle overwrote its own with someone else's.
+			Win32Window? window;
+			lock (Gate)
+			{
+				_ = Instances.TryGetValue(hwnd.Value, out window);
+			}
+
+			if (window is null && IsCreationMessage(message) && _creating is { } creating)
 			{
 				// CreateWindowExW has no return value yet while it sends the creation messages; adopt the live handle so
 				// handlers (and our DefWindowProcW fallback) never operate on a zero HWND. WM_NCCREATE answered through a
 				// zero-handle DefWindowProcW returns FALSE, which fails CreateWindowExW with ERROR_INVALID_WINDOW_HANDLE.
-				window.AdoptCreationHandle(hwnd);
-			}
-			else
-			{
-				lock (Gate)
-				{
-					_ = Instances.TryGetValue(hwnd.Value, out window);
-				}
+				creating.AdoptCreationHandle(hwnd);
+				window = creating;
 			}
 
 			// Messages that arrive before the instance is known (or after it is gone) must still be answered: a window

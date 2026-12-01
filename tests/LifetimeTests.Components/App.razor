@@ -18,6 +18,16 @@
 <div id="drag-strip" style="position:fixed;top:0;left:0;right:0;height:40px;z-index:10;"
      @onmousedown="() => WindowDragHook.BeginDrag?.Invoke()"></div>
 
+@*
+    A text field for the keyboard scenario: real keystrokes are sent at the window and whatever arrives here is reported to
+    <c>BackgroundWorkState.TypedText</c>. A composition-hosted page only receives characters the host translated and dispatched,
+    so an empty value means the host swallowed the translation step. Autofocus removes the need to aim a click at it.
+*@
+<div style="position:fixed;left:16px;bottom:16px;z-index:20;">
+    <input id="type-target" autofocus="autofocus" style="width:240px;height:48px;font-size:20px;"
+           placeholder="type here" value="@_typed" @oninput="OnTyped" />
+</div>
+
 <ErrorBoundary>
     <ChildContent>
         <BackgroundWork Delay="Delay" ThrowException="ThrowException" AwaitJsInterop="AwaitJsInterop" />
@@ -49,7 +59,21 @@
 	/// </summary>
 	[Parameter] public string? NavigateUri { get; set; }
 
+	/// <summary>
+	/// When set, scenario 40's probe runs: park an interop call that never settles, read back the id the host used in the message
+	/// it sent for it, then hand the WebView's top-level document to a page under a foreign origin so it can forge that reply.
+	/// </summary>
+	[Parameter] public string? ForeignPageUri { get; set; }
+
+	private string _typed = string.Empty;
+
 	private void OnClick() => BackgroundWorkState.IncrementClicks();
+
+	private void OnTyped(ChangeEventArgs args)
+	{
+		_typed = args.Value?.ToString() ?? string.Empty;
+		BackgroundWorkState.TypedText = _typed;
+	}
 
 	protected override async Task OnAfterRenderAsync(bool firstRender)
 	{
@@ -62,5 +86,89 @@
 		{
 			await JS.InvokeVoidAsync("win32aotblazorNavigate", NavigateUri);
 		}
+
+		if (firstRender && ForeignPageUri is not null)
+		{
+			_ = ForgeForeignReplyAsync(ForeignPageUri);
+		}
+	}
+
+	/// <summary>
+	/// Parks a call into JavaScript that the page will never answer, then hands the WebView over to a page the app does not own so
+	/// it can forge that answer. The parked await is what makes the outcome observable: the host keeps a record of every call it
+	/// forwards precisely so that teardown can release awaiters a dead browser cannot answer.
+	///
+	/// The forgery has to come from the top-level document. WebView2 delivers <c>chrome.webview.postMessage</c> from an iframe
+	/// somewhere the host never listens (every message it does receive is stamped with the top-level URI), so a frame would prove
+	/// nothing about the guard under test.
+	/// </summary>
+	private async Task ForgeForeignReplyAsync(string pageUri)
+	{
+		// Frames recorded so far. The parked call's own frame is the first one appended after this point, because both it and
+		// the reads below go through the same interop queue in order.
+		var seen = CountFrames(await JS.InvokeAsync<string>("win32aotblazorInteropCallFrames"));
+
+		_ = ParkAsync();
+
+		string? callId = null;
+		for (var attempt = 0; attempt < 200 && callId is null; attempt++)
+		{
+			await Task.Delay(25);
+
+			var frames = await JS.InvokeAsync<string>("win32aotblazorInteropCallFrames");
+			if (CountFrames(frames) > seen)
+			{
+				callId = ReadCallId(frames.Split('\n')[seen]);
+			}
+		}
+
+		BackgroundWorkState.ForeignProbeCallId = callId;
+		if (callId is null)
+		{
+			return;
+		}
+
+		// This is the last thing this page gets to do: the navigation below replaces it, and with it the interop channel these
+		// calls travel on. The hostile page reports its own origin through a refused navigation instead (see its script), which the
+		// harness reads off the app's UrlLoading event.
+		await JS.InvokeVoidAsync("win32aotblazorNavigate", $"{pageUri}?id={callId}");
+		BackgroundWorkState.ForeignProbeNavigated = true;
+	}
+
+	/// <summary>Awaits a promise the page never settles, so only the host's own teardown can release this awaiter.</summary>
+	private async Task ParkAsync()
+	{
+		try
+		{
+			await JS.InvokeAsync<int>("eval", "new Promise(() => {})");
+			BackgroundWorkState.ParkedInteropEnded = "completed";
+		}
+		catch (Exception exception)
+		{
+			// Reaching this at all is the host releasing the call — which is what scenario 40 waits for after closing.
+			BackgroundWorkState.ParkedInteropEnded = $"{exception.GetType().Name}: {exception.Message}";
+		}
+	}
+
+	private static int CountFrames(string? frames) =>
+		string.IsNullOrEmpty(frames) ? 0 : frames.Split('\n').Length;
+
+	/// <summary>The call id out of a <c>__bwv:["BeginInvokeJS",&lt;id&gt;,…]</c> frame, or null if it is not shaped like one.</summary>
+	private static string? ReadCallId(string? frame)
+	{
+		const string prefix = "__bwv:[\"BeginInvokeJS\",";
+		if (frame is null || !frame.StartsWith(prefix, StringComparison.Ordinal))
+		{
+			return null;
+		}
+
+		var start = prefix.Length;
+		var end = start;
+		while (end < frame.Length && char.IsAsciiDigit(frame[end]))
+		{
+			end++;
+		}
+
+		return end > start ? frame[start..end] : null;
 	}
 }

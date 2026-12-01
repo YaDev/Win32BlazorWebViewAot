@@ -15,11 +15,11 @@
     <OutputType>Exe</OutputType>
     <!-- Same floor as the library: the windows use the projected Windows.UI.Composition types. -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
     <RootNamespace>Win32BlazorWebViewAot.LifetimeTests</RootNamespace>
-    <IsPackable>false</IsPackable>
+
+    <!-- Scenarios read window attributes straight out of native APIs, which needs a pointer (same setting the library uses). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <!--
       CI runs the scenarios both with the JIT and as a Native AOT executable. PublishAot stays off in a
@@ -37,6 +37,15 @@
     <ProjectReference Include="..\..\Win32BlazorWebViewAot\Win32BlazorWebViewAot.csproj" />
     <ProjectReference Include="..\LifetimeTests.Components\LifetimeTests.Components.csproj" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <!--
+      Scenario 25's icon through the package's own knob: it lands in the exe's native resources (the harness asserts windows
+      with no Icon of their own fall back to that) and embedded under WindowIcon.ApplicationResourceName, which is what
+      FromApplication() reads. One line, both destinations — the same wiring a consumer gets.
+    -->
+    <Win32BlazorWebViewAotIcon>assets\harness.ico</Win32BlazorWebViewAotIcon>
+  </PropertyGroup>
 
   <ItemGroup>
     <!-- The host page must sit next to the exe; Razor static web assets never land in a console bin folder.

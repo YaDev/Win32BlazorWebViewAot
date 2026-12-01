@@ -46,7 +46,16 @@ namespace Win32BlazorWebViewAot.HtmlBorderless
 			{
 				Services = provider,
 				HostPage = "wwwroot/index.html",
+				// Sizes are physical pixels — the unit of WindowRect. 1600 × 950 leaves desktop visible on all four sides of a
+				// 1920 × 1080 display, and the minimum is where sizing at the border stops; a size set from code is not stopped.
+				Width = 1600,
+				Height = 950,
+				MinWidth = 800,
+				MinHeight = 520,
 			};
+			// Centred before the window first appears, so placement is never a visible jump. At this size the position Windows
+			// picks by default can reach past an edge on a smaller display.
+			window.Center();
 
 			// [JSInvokable] methods are static, so anything they need from the app is handed to them here. The logger category is
 			// named by hand because a static class cannot be a generic type argument (CS0718).
@@ -58,7 +67,6 @@ namespace Win32BlazorWebViewAot.HtmlBorderless
 			// for minimize / maximize-toggle / close. Messages arrive as plain strings on chrome.webview.postMessage, the same
 			// channel blazor.webview.js uses for its own IPC frames — so anything that is not one of these five strings falls
 			// through untouched. Typed calls with return values go to DotNetBridge instead of here.
-			var maximized = false;
 			window.BlazorWebViewInitialized += (_, e) =>
 			{
 				var events = new CoreWebView2Events(e.WebView);
@@ -75,7 +83,9 @@ namespace Win32BlazorWebViewAot.HtmlBorderless
 							break;
 
 						case "win:maximize":
-							if (maximized)
+							// Read the state from Windows, never a cached flag: the caption's double-click toggles it inside
+							// BeginDrag and Win+Up toggles it outside us entirely, so anything cached here would drift.
+							if (window.IsMaximized)
 							{
 								window.Restore();
 							}
@@ -84,7 +94,6 @@ namespace Win32BlazorWebViewAot.HtmlBorderless
 								window.Maximize();
 							}
 
-							maximized = !maximized;
 							break;
 
 						case "win:close":
@@ -94,17 +103,14 @@ namespace Win32BlazorWebViewAot.HtmlBorderless
 				};
 			};
 
-			window.Show();
+			// Run() starts the page, so there is no task to hold: a startup that fails is reported through this event.
+			// Handled stays false on purpose — an app that cannot bring its page up should stop, with the reason printed first.
+			window.UnhandledException += (_, eventArgs) =>
+				Console.Error.WriteLine($"Startup or component failure: {eventArgs.Exception}");
 
-			// Same startup shape as the Blazor sample: StartAsync resumes on callbacks this pump delivers, so start it
-			// and then run — never await before Run().
-			var startup = window.StartAsync();
-			startup.ContinueWith(
-				t => Console.Error.WriteLine($"Startup failed: {t.Exception?.GetBaseException()}"),
-				CancellationToken.None,
-				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-				TaskScheduler.Default);
 
+			// Run() starts the page at its first pass through the message loop — every await in startup is delivered by that pump,
+			// which is why starting it must never be awaited before the loop exists — then returns once this window is gone.
 			return window.Run();
 		}
 	}

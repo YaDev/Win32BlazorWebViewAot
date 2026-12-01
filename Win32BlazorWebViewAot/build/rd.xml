@@ -7,6 +7,13 @@
   it. Each entry below is one instantiation Blazor itself asks for at runtime; missing them fails as a MissingMethodException
   inside a message pump, far from the code that caused it.
 
+  This file is half of a stopgap. The other half is WebView/BlazorIpcFrame.cs, which spells out the same private format these
+  entries root converters for: the `__bwv:` prefix and the BeginInvokeJS / EndInvokeJS message-type names. Both exist only while
+  Blazor serializes IPC with reflection-based System.Text.Json, so both are removed together once it ships source-generated
+  serialization; until then this is mitigation, not elimination. Two things keep it honest: BlazorIpcFrame keeps the literals in
+  one place, and tests/Win32BlazorWebViewAot.UnitTests/BlazorIpcFrameTests.cs reads them back out of the referenced assemblies at
+  run time, so drift fails a test instead of failing silently inside a message pump.
+
   Remove this file once Blazor ships source-generated IPC serialization.
 -->
 <Directives xmlns="http://schemas.microsoft.com/netfx/2013/01/metadata">
@@ -56,6 +63,44 @@
       <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Guid,System.Private.CoreLib]]" Dynamic="Required All" />
       <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.String,System.Private.CoreLib]]" Dynamic="Required All" />
       <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Object,System.Private.CoreLib]]" Dynamic="Required All" />
+
+      <!--
+        The other direction, and the half that was missing: a call that STARTS in JavaScript. After invoking a
+        [JSInvokable] method DotNetDispatcher holds only a non-generic Task, so it reads the result through
+        TaskGenericsUtil.GetTaskResult, which builds a TaskResultGetter<T> the same reflection way as above.
+
+        Reference types get through without help because their instantiations share one runtime form; value types do not.
+        So a method returning Task<int> answered nothing at all. The exception is thrown on an internal continuation nobody
+        awaits, no reply frame is ever sent, and the page's promise never settles: a call that hangs instead of failing, with
+        nothing in the app and nothing in the build pointing at the cause. Scenario 44 of the lifetime harness drives exactly
+        this, and says which side went quiet.
+
+        Same arrangement as TcsResultSetter - these are the types an app is most likely to return, and any other one roots
+        itself:
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[My.Value.Type,My.Assembly]]", "Microsoft.JSInterop")].
+      -->
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Boolean,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Byte,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.SByte,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int16,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt16,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int32,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt32,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int64,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt64,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Single,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Double,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Decimal,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Char,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.DateTime,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.DateTimeOffset,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Guid,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Int32,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Int64,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Boolean,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.DateTime,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.String,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Object,System.Private.CoreLib]]" Dynamic="Required All" />
     </Assembly>
   </Application>
 </Directives>

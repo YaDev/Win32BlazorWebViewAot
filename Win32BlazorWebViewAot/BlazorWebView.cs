@@ -1,6 +1,6 @@
 // The public entry point of the library: a Razor-component view hosted in a Win32 window's composition tree. Owns the
 // dispatcher, the composition host and the WebView manager, and disposes them in that order.
-// Why that order: "Lifetime" in doc/DESIGN.md.
+// Why that order: "Lifetime" in docs/DESIGN.md.
 
 using System.Collections.Specialized;
 using System.Reflection;
@@ -83,8 +83,9 @@ namespace Win32BlazorWebViewAot
 			_dispatcher = new Win32Dispatcher(_queue, HandleDispatchedFailure);
 
 			// WebView2's COM objects are thread-affine, so an await in startup or component code has to come back here.
-			// A host that already installed a context keeps its own.
-			if (SynchronizationContext.Current is null)
+			// A host that already installed a context keeps its own. One left over from a loop this thread already finished is the
+			// exception: it posts to a queue whose pump is gone, so every await it carries would be dropped without a word.
+			if (SynchronizationContext.Current is null or Win32SynchronizationContext { IsStale: true })
 			{
 				SynchronizationContext.SetSynchronizationContext(_queue.SynchronizationContext);
 			}
@@ -102,7 +103,7 @@ namespace Win32BlazorWebViewAot
 
 		/// <summary>
 		/// Path of the host page inside the application's static content, e.g. <c>wwwroot/index.html</c>.
-		/// Must be set before <see cref="StartAsync"/>.
+		/// Must be set before <see cref="StartWebViewAsync"/>.
 		/// </summary>
 		public string? HostPage
 		{
@@ -126,10 +127,10 @@ namespace Win32BlazorWebViewAot
 			}
 		}
 
-		/// <summary>The components mounted in the host page. Changeable before and after start.</summary>
+		/// <summary>The components mounted in the host page. Add and remove entries before or after start.</summary>
 		public RootComponentsCollection RootComponents { get; } = new();
 
-		/// <summary>Services for this view and its components. Must be set before <see cref="StartAsync"/>.</summary>
+		/// <summary>Services for this view and its components. Must be set before <see cref="StartWebViewAsync"/>.</summary>
 		public IServiceProvider? Services
 		{
 			get => _services;
@@ -179,14 +180,18 @@ namespace Win32BlazorWebViewAot
 			set => _compositionHost.AllowDrop = value;
 		}
 
-		/// <summary>Whether the browser is shown. A minimized window should not keep rendering.</summary>
+		/// <summary>
+		/// Whether the application wants the browser shown. The browser renders only while this is
+		/// <see langword="true"/> <i>and</i> the window is neither minimized nor hidden, so a resize or a minimize/restore cycle
+		/// never contradicts what was set here. Set it before starting the view to open with the page already hidden.
+		/// </summary>
 		public bool IsVisible
 		{
 			get => _isVisible;
 			set
 			{
 				_isVisible = value;
-				_compositionHost.SetVisible(value);
+				_compositionHost.SetContentVisible(value);
 			}
 		}
 
@@ -198,7 +203,10 @@ namespace Win32BlazorWebViewAot
 		/// <summary>Decides where a link opens. By default the app's own origin stays and everything else leaves.</summary>
 		public event EventHandler<UrlLoadingEventArgs>? UrlLoading;
 
-		/// <summary>Configures WebView2 before the browser is created (user data folder, options).</summary>
+		/// <summary>
+	/// Configures this view's browser before it exists: <see cref="BlazorWebViewInitializingEventArgs.Settings"/> holds settings that
+	/// belong to this window alone, alongside the user data folder and environment options.
+	/// </summary>
 		public event EventHandler<BlazorWebViewInitializingEventArgs>? BlazorWebViewInitializing;
 
 		/// <summary>Hands over the browser objects after creation, before the first navigation.</summary>
@@ -221,32 +229,125 @@ namespace Win32BlazorWebViewAot
 		public event EventHandler<BrowserProcessFailedEventArgs>? BrowserProcessFailed;
 
 		/// <summary>
-		/// Starts the browser and Blazor. Completes once the host page navigation has been issued. Calling it again returns
-		/// the same task.
+		/// Starts the browser and Blazor. Completes once the host page navigation has been issued. Calling it again while a start
+		/// is running or after one succeeded returns that same task; calling it after an attempt was cancelled or faulted starts a
+		/// fresh one, because the failed attempt tore down everything it had built.
 		/// </summary>
 		/// <exception cref="InvalidOperationException"><see cref="HostPage"/> or <see cref="Services"/> is not set.</exception>
 		/// <exception cref="Exception">WebView2 could not start, e.g. no runtime installed, or the host page is missing.</exception>
-		public Task StartAsync(CancellationToken cancellationToken = default)
+		public Task StartWebViewAsync(CancellationToken cancellationToken = default)
 		{
 			ObjectDisposedException.ThrowIf(IsDisposed, this);
 			ThrowIfNotOnUIThread();
 
-			return _startTask ??= StartCoreAsync(cancellationToken);
+			// A completed attempt that failed is not returned: caching it made one cancellation — an app timeout, a disposed
+			// CancellationTokenSource — or one fault permanent, with no way to fix the cause and try again.
+			if (_startTask is null || IsFailedAttempt(_startTask))
+			{
+				_startTask = StartAttemptAsync(cancellationToken);
+			}
+
+			return _startTask;
+		}
+
+		private static bool IsFailedAttempt(Task task) =>
+			task.IsCompleted && (task.IsFaulted || task.IsCanceled);
+
+		/// <summary>
+		/// Whether a start has been asked for on this view. Supports <see cref="AutoStart"/>: a window that starts its own page must
+		/// not disturb an application that already decided when to start. Not application API.
+		/// </summary>
+		internal bool StartRequested => _startTask is not null;
+
+		/// <summary>
+		/// Starts the view for a window reaching its first pump, unless it has nothing to show or something already started it.
+		/// Nobody awaits the result, so the dispatcher watches it exactly as it watches a root component being mounted: a failure
+		/// reaches the application's unhandled-failure handler instead of vanishing into an unobserved task. Not application API.
+		/// </summary>
+		internal void AutoStart()
+		{
+			if (HostPage is null || _startTask is not null)
+			{
+				return;
+			}
+
+			_dispatcher.ObserveUnawaited(StartWebViewAsync());
+		}
+
+		/// <summary>
+		/// One start attempt. When it fails, whatever it managed to build is taken back down and the attempt itself is
+		/// forgotten, so a later call starts from a clean view instead of colliding with half a browser.
+		/// </summary>
+		private async Task StartAttemptAsync(CancellationToken cancellationToken)
+		{
+			try
+			{
+				await StartCoreAsync(cancellationToken).ConfigureAwait(true);
+			}
+			catch
+			{
+				// Cleared after the teardown rather than before it: while the browser is coming down this task is still the attempt
+				// in flight, so a concurrent StartWebViewAsync returns it instead of starting a competing one.
+				await ResetAfterFailedStartAsync().ConfigureAwait(true);
+				_startTask = null;
+				throw;
+			}
+		}
+
+		/// <summary>
+		/// Undoes a partial start: bridge and components first (their teardown needs a live browser), then the browser and its
+		/// visual, then the environment that created it — the order <see cref="DisposeCoreAsync"/> uses for the same reason. The
+		/// composition host itself survives, because it belongs to the window and the next attempt needs it.
+		/// </summary>
+		private async Task ResetAfterFailedStartAsync()
+		{
+			var manager = _manager;
+			_manager = null;
+
+			// The mount set is bookkeeping about a renderer that is going away; leaving it populated would make the retry skip
+			// every component, because adding one that is already in the set does nothing.
+			_mounted.Clear();
+
+			try
+			{
+				if (manager is not null)
+				{
+					manager.BrowserProcessFailed -= HandleBrowserProcessFailed;
+
+					try
+					{
+						await manager.DisposeAsync().ConfigureAwait(true);
+					}
+					catch (Exception exception)
+					{
+						// Best effort: the failure being cleaned up may itself be that the browser went away.
+						_logger.LogDebug(exception, "Failed to tear down the partial start.");
+					}
+				}
+			}
+			finally
+			{
+				_compositionHost.ResetBrowser();
+				manager?.ReleaseOwnedEnvironment();
+			}
 		}
 
 		private async Task StartCoreAsync(CancellationToken cancellationToken)
 		{
 			if (HostPage is null)
 			{
-				throw new InvalidOperationException($"'{nameof(HostPage)}' must be set before calling '{nameof(StartAsync)}'.");
+				throw new InvalidOperationException($"'{nameof(HostPage)}' must be set before calling '{nameof(StartWebViewAsync)}'.");
 			}
 
 			if (Services is null)
 			{
-				throw new InvalidOperationException($"'{nameof(Services)}' must be set before calling '{nameof(StartAsync)}'.");
+				throw new InvalidOperationException($"'{nameof(Services)}' must be set before calling '{nameof(StartWebViewAsync)}'.");
 			}
 
 			_logger = Services.GetService<ILogger<BlazorWebView>>() ?? NullLogger<BlazorWebView>.Instance;
+
+			// The dispatcher exists from construction, before any service provider is known, so it gets the logger here.
+			_dispatcher.Logger = _logger;
 
 			// Asked for before resolving the host page: a page that exists only inside the executable resolves because this
 			// answers, so the order matters and the provider is built once for both uses.
@@ -350,10 +451,52 @@ namespace Win32BlazorWebViewAot
 			if (_disposeTask is null)
 			{
 				ThrowIfNotOnUIThread();
+
+				// Announced here rather than in the overridable body: teardown starts now, whatever an override does next,
+				// and work already in flight that reaches for a closing object is racing shutdown instead of failing.
+				_dispatcher.NotifyShuttingDown();
 				_disposeTask = DisposeCoreAsync();
 			}
 
 			return new ValueTask(_disposeTask);
+		}
+
+		/// <summary>
+		/// Starts teardown without awaiting it, for an owner that cannot await — a window being disposed rather than closed.
+		/// A view already tearing down is left alone, and a failure goes where every other unawaited failure of this view goes
+		/// instead of into the finalizer queue. Never throws: called from a foreign thread it hands the job to this view's own
+		/// queue, and if that queue has completed there is no pump left to run it on, which is logged rather than thrown.
+		/// </summary>
+		internal void DisposeUnawaited()
+		{
+			if (_disposeTask is not null)
+			{
+				return;
+			}
+
+			if (!_queue.CheckAccess())
+			{
+				if (_queue.TryPost(DisposeUnawaited))
+				{
+					return;
+				}
+
+				_logger.ViewDisposalDropped();
+				return;
+			}
+
+			_dispatcher.ObserveUnawaited(DisposeAsync().AsTask());
+		}
+
+		/// <summary>
+		/// Reports a teardown failure that nobody awaited: always an error in the log, then handed to the same unhandled path
+		/// as any other failure of this view — which stays quiet once the view is gone, because promoting a failure after its
+		/// own object has been released would crash an application that has already moved on.
+		/// </summary>
+		internal void ReportTeardownFailure(Exception exception)
+		{
+			_logger.ViewTeardownFailed(exception);
+			HandleDispatchedFailure(exception);
 		}
 
 		/// <summary>Tears the view down. Override to add teardown, and call the base implementation.</summary>

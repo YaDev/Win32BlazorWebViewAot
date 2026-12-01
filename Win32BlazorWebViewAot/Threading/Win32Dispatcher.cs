@@ -4,7 +4,10 @@
 // A failure here belongs to whoever asked for the work: it faults their task and stops. Reporting is reserved for failures that
 // have no awaiter — the work this library deliberately drops, and anything run through the queue's posted callbacks — because
 // reporting something the caller already caught turns a handled bug into an unhandled report.
-// The rules it upholds and why: "Threading" in doc/DESIGN.md.
+// The rules it upholds and why: "Threading" in docs/DESIGN.md.
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Win32BlazorWebViewAot
 {
@@ -16,6 +19,15 @@ namespace Win32BlazorWebViewAot
 	{
 		private readonly Win32MessageQueue _queue = queue ?? throw new ArgumentNullException(nameof(queue));
 		private readonly Action<Exception> _onUnhandledException = onUnhandledException ?? throw new ArgumentNullException(nameof(onUnhandledException));
+
+		/// <summary>
+		/// Set once the view starts tearing itself down. Failures that are a race with that shutdown are logged rather than
+		/// reported, so the same failure outside shutdown stays visible to the application.
+		/// </summary>
+		private volatile bool _shuttingDown;
+
+		/// <summary>Where suppressed failures are recorded; the view installs its own logger once it has resolved one.</summary>
+		internal ILogger Logger { get; set; } = NullLogger<Win32Dispatcher>.Instance;
 
 		/// <inheritdoc />
 		public override bool CheckAccess() => _queue.CheckAccess();
@@ -133,6 +145,18 @@ namespace Win32BlazorWebViewAot
 				TaskScheduler.Default);
 		}
 
+		/// <summary>
+		/// Marks the start of shutdown. Call it before closing anything, so a failure from work that is already in flight
+		/// is recognised as racing teardown rather than as an application bug.
+		/// </summary>
+		internal void NotifyShuttingDown() => _shuttingDown = true;
+
+		/// <summary>
+		/// Whether failures should be read as racing shutdown: either the view said so, or the message loop is already
+		/// finished, in which case there is no thread left to hand a report to.
+		/// </summary>
+		private bool IsShuttingDown => _shuttingDown || _queue.IsComplete;
+
 		private void ReportFailure(AggregateException exception)
 		{
 			var baseException = exception.GetBaseException();
@@ -156,10 +180,13 @@ namespace Win32BlazorWebViewAot
 
 		private void Report(Exception exception)
 		{
-			// Two upstream failures are teardown races, not application bugs: the WebView is already closed, and the
-			// renderer no longer knows the component that threw. Both still fault the caller's task below.
-			if (exception is ObjectDisposedException || IsRendererDisposedRace(exception))
+			// Only shutdown may excuse a failure, and only these two kinds of failure are excused. Outside shutdown both
+			// mean something real: an object used after disposal is a bug in whoever used it, and so is rendering into a
+			// component the renderer has never heard of. Suppressed failures are logged because the second rule depends on
+			// upstream wording — if that changes, the noise reappears here rather than silently swallowing real reports.
+			if (TryExplainShutdownRace(exception, IsShuttingDown) is { } reason)
 			{
+				Logger.IgnoringShutdownRace(exception, exception.GetType().Name, reason);
 				return;
 			}
 
@@ -170,6 +197,31 @@ namespace Win32BlazorWebViewAot
 			}
 
 			_ = _queue.TryPost(() => _onUnhandledException(exception));
+		}
+
+		/// <summary>
+		/// Returns why <paramref name="exception"/> is a race with shutdown, or <see langword="null"/> when it must be
+		/// reported. Nothing about either case can be recognised by type: the first is a plain
+		/// <see cref="ObjectDisposedException"/>, and the second comes from
+		/// <c>Microsoft.AspNetCore.Components.RenderTree.Renderer.GetRequiredComponentState</c> as a bare
+		/// <see cref="ArgumentException"/> with no error code and nothing in <see cref="Exception.Data"/>, so its wording is
+		/// all there is to match on. That is why the match is confined to shutdown and every suppression is logged.
+		/// </summary>
+		internal static string? TryExplainShutdownRace(Exception exception, bool shuttingDown)
+		{
+			if (!shuttingDown)
+			{
+				return null;
+			}
+
+			if (exception is ObjectDisposedException)
+			{
+				return "the browser or view it was dispatched to is already gone";
+			}
+
+			return IsRendererDisposedRace(exception)
+				? "the renderer no longer has the component that threw"
+				: null;
 		}
 
 		private static bool IsRendererDisposedRace(Exception exception) =>

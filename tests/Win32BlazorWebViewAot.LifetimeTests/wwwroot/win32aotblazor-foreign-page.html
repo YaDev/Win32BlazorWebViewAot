@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8" />
+	<title>Not the app's origin</title>
+</head>
+
+<body>
+	<script>
+		// Scenario 40's hostile page, loaded as the WebView's top-level document under an origin the app does not own. It is
+		// served out of this project's own content — only the port differs from the app's https://0.0.0.1/, and a different port
+		// is a different origin — so nothing leaves the machine.
+		//
+		// What it sends is the wire format Blazor's own transport uses to answer a call the host forwarded into JavaScript,
+		// forged for a call that is still parked. The host must neither act on it nor let it erase its record of that call: an
+		// erased record means the abandoned awaiter gets no reply at teardown and hangs instead of unwinding.
+		const callId = new URLSearchParams(location.search).get('id');
+		const hasHostChannel = !!window.chrome?.webview;
+
+		if (callId && hasHostChannel) {
+			window.chrome.webview.postMessage(`__bwv:["EndInvokeJS",${callId},false,"forged by a page the app does not own"]`);
+		}
+
+		// Proof of what ran, through the one channel the scenario can still see after this page replaces the app's own: a
+		// navigation request. A dead custom scheme is refused by the host's allow-list and never shell-executed, but it reaches
+		// the app's UrlLoading event first, which is where the origin and the answer above get read back.
+		location.href = `win32aotblazor-s3probe:?o=${encodeURIComponent(location.origin)}&h=${hasHostChannel ? 1 : 0}`;
+	</script>
+</body>
+
+</html>

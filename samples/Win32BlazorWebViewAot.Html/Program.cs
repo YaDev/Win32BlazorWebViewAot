@@ -47,13 +47,23 @@ namespace Win32BlazorWebViewAot.Html
 			{
 				Services = provider,
 				HostPage = "wwwroot/index.html",
+				// Sizes are physical pixels — the unit of WindowRect. 1600 × 950 leaves desktop visible on all four sides of a
+				// 1920 × 1080 display, and the minimum is where sizing at the border stops; a size set from code is not stopped.
+				Width = 1600,
+				Height = 950,
+				MinWidth = 800,
+				MinHeight = 520,
+
+				// The one sample that keeps the start under its own control instead of letting Run() begin it. This is how you delay
+				// a page behind a splash screen or a sign-in; every other sample leaves this at its default of true.
+				AutoStartWebView = false,
 			};
-
-			window.Show();
-
-			// Same startup shape as the other samples: StartAsync resumes on callbacks this pump delivers, so start it
-			// and then run — never await before Run().
-			var startup = window.StartAsync();
+			// Centred before the window first appears, so placement is never a visible jump. At this size the position Windows
+			// picks by default can reach past an edge on a smaller display.
+			window.Center();
+			// Starting it yourself is the only case where you hold a task — and it must not be awaited before Run(), because those
+			// COM callbacks are delivered by this pump. Holding it is also how the failure below reaches the console.
+			var startup = window.StartWebViewAsync();
 			startup.ContinueWith(
 				t => Console.Error.WriteLine($"Startup failed: {t.Exception?.GetBaseException()}"),
 				CancellationToken.None,

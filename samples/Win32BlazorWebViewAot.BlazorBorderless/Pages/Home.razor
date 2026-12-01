@@ -29,7 +29,7 @@
 		<section class="card">
 			<h2>[JSInvokable]: JS calls .NET</h2>
 			<p class="note">
-				Inline script in <code>index.html</code> calls the static <code>GetAppInfo</code> in <code>DotNetBridge.cs</code>.
+				<code>js/bridge.js</code> calls the static <code>GetAppInfo</code> in <code>DotNetBridge.cs</code>.
 				.NET answers through an event, so this list is rendered by Blazor like everything else.
 			</p>
 			<div class="row">
@@ -102,16 +102,16 @@
 		count++;
 		rendered = DateTime.Now.ToString("HH:mm:ss");
 
-		// One eval does two things: write document.title, then hand it back so the readout proves the value crossed
-		// the boundary instead of being invented in C#. The call round-trips through the window.external bridge.
-		title = await JS.InvokeAsync<string>("eval",
-			$"document.title = 'Win32BlazorWebViewAot Sample — clicks {count}'; document.title");
+		// A named function in js/bridge.js writes document.title and hands it back, so the readout proves the value crossed
+		// the boundary instead of being invented in C#. Not `eval`: asking IJSRuntime for a string to evaluate is exactly what
+		// the page's Content Security Policy forbids, and the call fails with an 'unsafe-eval' violation.
+		title = await JS.InvokeAsync<string>("win32aotblazorSetTitle",
+			$"Win32BlazorWebViewAot Sample — clicks {count}");
 	}
 
 	private async Task ReadViewportAsync()
 	{
-		viewport = await JS.InvokeAsync<string>("eval",
-			"window.innerWidth + 'x' + window.innerHeight + ' at dpr ' + window.devicePixelRatio");
+		viewport = await JS.InvokeAsync<string>("win32aotblazorReadViewport");
 		rendered = DateTime.Now.ToString("HH:mm:ss");
 	}
 }

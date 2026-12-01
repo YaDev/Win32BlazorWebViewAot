@@ -27,14 +27,56 @@
   </ItemGroup>
 
   <!--
+    ============================ Application icon ============================
+
+    One knob, two destinations. Win32BlazorWebViewAotIcon names an .ico file; this wiring sends it to the exe's native
+    resources (via ApplicationIcon — what Explorer shows and what a window with no icon of its own falls back to) AND embeds
+    it into the assembly under the well-known name WindowIcon.ApplicationResourceName, which is what
+    WindowIcon.FromApplication() reads at runtime. Embedding matters for single-file publish: a loose .ico beside the exe
+    does not ship, an embedded one always does — Debug, JIT, AOT and single-file alike.
+
+    Defaults to $(ApplicationIcon) when set, so a project that already names its icon needs no second line; setting only
+    Win32BlazorWebViewAotIcon gets both effects. Conditional per the rule every default here follows: the consumer's value
+    always wins.
+  -->
+  <PropertyGroup>
+    <Win32BlazorWebViewAotIcon Condition="'$(Win32BlazorWebViewAotIcon)' == ''">$(ApplicationIcon)</Win32BlazorWebViewAotIcon>
+  </PropertyGroup>
+
+  <Target Name="Win32BlazorWebViewAotApplyApplicationIcon" BeforeTargets="AssignTargetPaths"
+          Condition="'$(Win32BlazorWebViewAotIcon)' != '' and Exists('$(Win32BlazorWebViewAotIcon)')">
+    <!-- The ApplicationIcon default: an exe with no icon of its own is the generic dotnet glyph in Explorer. -->
+    <PropertyGroup>
+      <ApplicationIcon Condition="'$(ApplicationIcon)' == ''">$(Win32BlazorWebViewAotIcon)</ApplicationIcon>
+    </PropertyGroup>
+    <!-- A project that already embeds the well-known name itself — which a plain ApplicationIcon line cannot opt out of,
+         since it is exactly what defaults this knob on — keeps its own copy; adding a second one would fail the compile
+         with CS1508. The consumer's item wins, same rule as every default here. -->
+    <PropertyGroup>
+      <_Win32BlazorWebViewAotIconAlreadyEmbedded>@(EmbeddedResource->AnyHaveMetadataValue('LogicalName', 'win32blazorwebviewaot.application.ico'))</_Win32BlazorWebViewAotIconAlreadyEmbedded>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_Win32BlazorWebViewAotIconAlreadyEmbedded)' != 'true'">
+      <!-- ExcludeFromManifest keeps it out of any site manifest: an icon is not content a page requests. Our own provider never
+           looks at the icon (it enumerates the site folder only); the metadata matters when the application generates an
+           upstream Microsoft.Extensions.FileProviders.Embedded manifest itself, which would otherwise advertise this resource. -->
+      <EmbeddedResource Include="$(Win32BlazorWebViewAotIcon)"
+                        LogicalName="win32blazorwebviewaot.application.ico"
+                        ExcludeFromManifest="true" />
+    </ItemGroup>
+  </Target>
+
+  <!--
     ============================ Content inside the executable ============================
 
     A desktop app that ships as one file has to carry its own HTML. Without this, `dotnet publish` leaves a wwwroot folder
     beside the exe and the app is that folder plus the binary: copy the exe alone and it opens on "host page not found".
 
-    The application's static web assets are compiled into the assembly as resources whose logical name is the site path with
-    dots for separators — wwwroot.index.html, wwwroot._framework.blazor.webview.js — which is exactly the shape
-    EmbeddedFileProvider reads. BlazorWebView serves those ahead of the files on disk (see EmbeddedContent.cs).
+    The application's static web assets are compiled into the assembly as resources whose logical name IS the site path —
+    wwwroot/index.html, wwwroot/_framework/blazor.webview.js. BlazorWebView serves them ahead of the files on disk
+    (see EmbeddedContent.cs).
+
+    The separators are '/' because the site path is what a page asks for: `wwwroot.app.min.css` reads as one file called
+    "app.min.css" to anything that inspects the assembly, and dots collide with the dots in real filenames.
 
     Taking the assets from @(StaticWebAsset) rather than globbing wwwroot is what makes this complete: that list also holds
     _framework/blazor.webview.js and blazor.modules.json, which come out of Microsoft.AspNetCore.Components.WebView and are
@@ -44,12 +86,17 @@
     Opt out with Win32BlazorWebViewAotEmbedContent=false to keep content as loose files only.
   -->
   <!--
-    Debug builds deliberately do not embed: a debugging session reads the
-    page off disk, so editing HTML or CSS and reloading shows the edit instead of the bytes baked in at the last build.
-    Publish — and a Release build, which is what gets packaged — carries its content inside the exe.
+    Only a publish embeds. A build — Debug or Release — produces a folder you run where it is, so its content stays loose files:
+    editing HTML or CSS and reloading shows the edit instead of the bytes baked in at the last build, and nothing ends up present
+    twice with only one of the two copies being read. `dotnet publish` is where shipping starts, and a single file that has to
+    carry its own page is what publish is for.
+
+    A project that wants its build embedded as well — packaging an installer straight out of bin\Release, say — says so:
+    Win32BlazorWebViewAotEmbedContent=true. Configuration is deliberately not consulted; a configuration name is not a statement
+    about how the output ships.
   -->
   <PropertyGroup>
-    <Win32BlazorWebViewAotEmbedContent Condition="'$(Win32BlazorWebViewAotEmbedContent)' == '' and ('$(_IsPublishing)' == 'true' or '$(Configuration)' == 'Release')">true</Win32BlazorWebViewAotEmbedContent>
+    <Win32BlazorWebViewAotEmbedContent Condition="'$(Win32BlazorWebViewAotEmbedContent)' == '' and '$(_IsPublishing)' == 'true'">true</Win32BlazorWebViewAotEmbedContent>
     <Win32BlazorWebViewAotEmbedContent Condition="'$(Win32BlazorWebViewAotEmbedContent)' == ''">false</Win32BlazorWebViewAotEmbedContent>
 
     <!-- Resource folder the content is embedded under; BlazorWebView.EmbeddedContentBaseFolder has to match it. -->
@@ -92,7 +139,7 @@
 
     <ItemGroup>
       <EmbeddedResource Include="@(_Win32BlazorWebViewAotEmbeddedAsset)">
-        <LogicalName>$([System.String]::Copy('%(TargetPath)').Replace('\', '.').Replace('/', '.'))</LogicalName>
+        <LogicalName>$([System.String]::Copy('%(TargetPath)').Replace('\', '/'))</LogicalName>
       </EmbeddedResource>
     </ItemGroup>
 
@@ -102,7 +149,7 @@
     </PropertyGroup>
 
     <Message Importance="High"
-             Text="Win32BlazorWebViewAot: embedded @(_Win32BlazorWebViewAotEmbeddedAsset->Count()) static web assets as '$(Win32BlazorWebViewAotEmbeddedBaseFolder).&lt;path&gt;' resources." />
+             Text="Win32BlazorWebViewAot: embedded @(_Win32BlazorWebViewAotEmbeddedAsset->Count()) static web assets as '$(Win32BlazorWebViewAotEmbeddedBaseFolder)/&lt;path&gt;' resources." />
   </Target>
 
   <!--
@@ -156,10 +203,10 @@
                Link="$(Win32BlazorWebViewAotContentRoot)\_framework\%(_Win32BlazorWebViewAotBlazorWebViewAsset.Filename)%(_Win32BlazorWebViewAotBlazorWebViewAsset.Extension)"
                CopyToOutputDirectory="PreserveNewest" />
 
-      <!-- Publish/Release: same site path inside the exe, so a single-file app can answer the request too. -->
+      <!-- When content is embedded: same site path inside the exe, so a single-file app can answer the request too. -->
       <EmbeddedResource Include="@(_Win32BlazorWebViewAotBlazorWebViewAsset)"
                         Condition="'$(Win32BlazorWebViewAotEmbedContent)' == 'true'">
-        <LogicalName>$(Win32BlazorWebViewAotEmbeddedBaseFolder)._framework.%(_Win32BlazorWebViewAotBlazorWebViewAsset.Filename)%(_Win32BlazorWebViewAotBlazorWebViewAsset.Extension)</LogicalName>
+        <LogicalName>$(Win32BlazorWebViewAotEmbeddedBaseFolder)/_framework/%(_Win32BlazorWebViewAotBlazorWebViewAsset.Filename)%(_Win32BlazorWebViewAotBlazorWebViewAsset.Extension)</LogicalName>
       </EmbeddedResource>
     </ItemGroup>
 
@@ -169,7 +216,7 @@
 
   <!--
     The fallback for a project with no static web assets: plain HTML and JS on Microsoft.NET.Sdk, where wwwroot is ordinary
-    content. Same logical names, so the runtime path through EmbeddedFileProvider is identical.
+    content. Same site paths as above, so one manifest covers both kinds of project.
   -->
   <Target Name="Win32BlazorWebViewAotEmbedContentFolder"
           DependsOnTargets="Win32BlazorWebViewAotEmbedStaticWebAssets;Win32BlazorWebViewAotAddBlazorWebViewJs"
@@ -180,7 +227,7 @@
       <!-- Glob into a private item first: an Include with both a wildcard and %() metadata in one step does not batch the way it reads. -->
       <_Win32BlazorWebViewAotContentFile Include="$(Win32BlazorWebViewAotContentRoot)\**\*" Exclude="$(Win32BlazorWebViewAotContentRoot)\**\*.gz;$(Win32BlazorWebViewAotContentRoot)\**\*.br" />
       <EmbeddedResource Include="@(_Win32BlazorWebViewAotContentFile)">
-        <LogicalName>$(Win32BlazorWebViewAotEmbeddedBaseFolder).$([MSBuild]::ValueOrDefault('%(RecursiveDir)', '').Replace('\', '.').Replace('/', '.'))%(Filename)%(Extension)</LogicalName>
+        <LogicalName>$(Win32BlazorWebViewAotEmbeddedBaseFolder)/$([MSBuild]::ValueOrDefault('%(RecursiveDir)', '').Replace('\', '/'))%(Filename)%(Extension)</LogicalName>
       </EmbeddedResource>
     </ItemGroup>
 
@@ -194,9 +241,23 @@
     </PropertyGroup>
 
     <Message Importance="High"
-             Text="Win32BlazorWebViewAot: embedded @(_Win32BlazorWebViewAotContentFile->Count()) files from $(Win32BlazorWebViewAotContentRoot) as '$(Win32BlazorWebViewAotEmbeddedBaseFolder).&lt;path&gt;' resources." />
+             Text="Win32BlazorWebViewAot: embedded @(_Win32BlazorWebViewAotContentFile->Count()) files from $(Win32BlazorWebViewAotContentRoot) as '$(Win32BlazorWebViewAotEmbeddedBaseFolder)/&lt;path&gt;' resources." />
   </Target>
 
+  <!--
+    ============================ Serving those names ============================
+
+    The resource name IS the contract. `EmbeddedResourceFileProvider` (SharedSource) answers the request "css/app.css" by looking
+    up the resource "$(Win32BlazorWebViewAotEmbeddedBaseFolder)/css/app.css", found by enumerating the assembly's manifest resource
+    names under that prefix. Nothing else has to describe the site, which is why no
+    Microsoft.Extensions.FileProviders.Embedded manifest is generated here: parsing one needs System.Private.Xml, and linking it
+    costs a Native AOT app roughly four megabytes — measured on this repository's own sample at 11.6 MB becoming 15.4 MB — to save
+    a prefix match over a handful of names.
+
+    Every target above therefore adds its EmbeddedResource items before SplitResourcesByCulture, and anything added later must as
+    well: that is where the SDK stamps Type and WithCulture and hands the lists to csc, so an item introduced after it keeps a
+    perfectly good name in @(EmbeddedResource) and is still absent from the assembly — a green build shipping nothing.
+  -->
   <!--
     Content that ships inside the exe must not also ship beside it: a duplicate tree invites the question of which one the app
     reads, and an old copy left in an output folder is the version nobody tested. The runtime prefers the embedded bytes, so
@@ -236,18 +297,87 @@
   </Target>
 
   <!--
-    The native loader, same idea as the content above: once this assembly carries the publish architecture's copy, the loose
-    runtimes\win-<arch>\native\WebView2Loader.dll is a second copy of a file the exe already has. Only that file is removed —
-    a self-contained JIT publish puts real dependencies under runtimes\, and those must stay.
+    ============================ The native loader: one architecture, not three ============================
+
+    WebView2Loader.dll is the only native dependency there is, and a process can run exactly one architecture of it. This project
+    knows which one — `RuntimeIdentifier` is set by every self-contained, Native AOT and single-file publish — while the library
+    assembly cannot: it is compiled once without a RID, whether it arrives from NuGet or through a ProjectReference. So the
+    application carries its own architecture's copy, as a resource named the way WebView2Aot's probe looks for one
+    (`runtimes\win-<arch>\native\WebView2Loader.dll`, matched on the architecture name inside the resource name), and the loose
+    copies are dropped from publish so the exe is still one file.
+
+    Where the file comes from, in order: `Win32BlazorWebViewAotLoaderDir` when a project keeps its own copy; this package's
+    `runtimes/` folder (this file lives in `build/` or `buildTransitive/`, so one level up is the package root); the WebView2
+    package itself where the project resolves it; and finally the copies a ProjectReference to the library's sources hands over,
+    which this project would copy to its output anyway.
+
+    With no RuntimeIdentifier — a framework-dependent build or publish — nothing is embedded: NuGet places the right architecture
+    beside the executable from the package's runtime assets, which is where the probe looks first. If embedding was wanted but no
+    copy could be found, the loose ones stay and the build says so out loud rather than producing an exe that cannot start.
+
+    Opt out with Win32BlazorWebViewAotEmbedWebView2Loader=false to ship the DLL beside the exe instead.
   -->
   <PropertyGroup>
-    <!-- Matches the library, which embeds unconditionally: a RuntimeIdentifier is not needed to decide this. -->
     <Win32BlazorWebViewAotEmbedWebView2Loader Condition="'$(Win32BlazorWebViewAotEmbedWebView2Loader)' == ''">true</Win32BlazorWebViewAotEmbedWebView2Loader>
+
+    <!-- Empty for a framework-dependent build, which is exactly the signal to embed nothing. -->
+    <_Win32BlazorWebViewAotLoaderRid Condition="'$(_Win32BlazorWebViewAotLoaderRid)' == ''">$(RuntimeIdentifier)</_Win32BlazorWebViewAotLoaderRid>
   </PropertyGroup>
 
+  <Target Name="Win32BlazorWebViewAotEmbedNativeLoader"
+          DependsOnTargets="GetCopyToOutputDirectoryItems"
+          BeforeTargets="SplitResourcesByCulture"
+          Condition="'$(Win32BlazorWebViewAotEmbedWebView2Loader)' == 'true' and '$(_Win32BlazorWebViewAotLoaderRid)' != ''">
+
+    <PropertyGroup>
+      <!-- A project that keeps its own copy of the loader says where: Win32BlazorWebViewAotLoaderDir. -->
+      <_Win32BlazorWebViewAotLoaderPath Condition="'$(Win32BlazorWebViewAotLoaderDir)' != '' and Exists('$(Win32BlazorWebViewAotLoaderDir)\WebView2Loader.dll')">$(Win32BlazorWebViewAotLoaderDir)\WebView2Loader.dll</_Win32BlazorWebViewAotLoaderPath>
+
+      <!-- One level up from build/ or buildTransitive/ is the package root, which carries runtimes/<rid>/native/. -->
+      <_Win32BlazorWebViewAotLoaderInPackage>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'runtimes', '$(_Win32BlazorWebViewAotLoaderRid)', 'native', 'WebView2Loader.dll'))</_Win32BlazorWebViewAotLoaderInPackage>
+      <_Win32BlazorWebViewAotLoaderPath Condition="'$(_Win32BlazorWebViewAotLoaderPath)' == '' and Exists('$(_Win32BlazorWebViewAotLoaderInPackage)')">$(_Win32BlazorWebViewAotLoaderInPackage)</_Win32BlazorWebViewAotLoaderPath>
+
+      <_Win32BlazorWebViewAotLoaderPath Condition="'$(_Win32BlazorWebViewAotLoaderPath)' == '' and '$(PkgMicrosoft_Web_WebView2)' != '' and Exists('$(PkgMicrosoft_Web_WebView2)\runtimes\$(_Win32BlazorWebViewAotLoaderRid)\native\WebView2Loader.dll')">$(PkgMicrosoft_Web_WebView2)\runtimes\$(_Win32BlazorWebViewAotLoaderRid)\native\WebView2Loader.dll</_Win32BlazorWebViewAotLoaderPath>
+    </PropertyGroup>
+
+    <!-- A ProjectReference to the library's sources hands its copies over as output files; take this architecture's. -->
+    <ItemGroup Condition="'$(_Win32BlazorWebViewAotLoaderPath)' == ''">
+      <_Win32BlazorWebViewAotLoaderFromReference Include="@(AllItemsFullPathWithTargetPath)"
+                                   Condition="'%(Filename)%(Extension)' == 'WebView2Loader.dll' and $([System.String]::Copy('%(TargetPath)').Replace('\', '/').Contains('/$(_Win32BlazorWebViewAotLoaderRid)/'))" />
+    </ItemGroup>
+
+    <PropertyGroup>
+      <!-- Collapses to a single path only when exactly one candidate matched; more than one leaves Exists() false, which is the
+           safe answer: embedding two files under one resource name would fail the compile instead of the app. -->
+      <_Win32BlazorWebViewAotLoaderFromReferencePath Condition="'@(_Win32BlazorWebViewAotLoaderFromReference)' != ''">@(_Win32BlazorWebViewAotLoaderFromReference->'%(Identity)')</_Win32BlazorWebViewAotLoaderFromReferencePath>
+      <_Win32BlazorWebViewAotLoaderPath Condition="'$(_Win32BlazorWebViewAotLoaderPath)' == '' and Exists('$(_Win32BlazorWebViewAotLoaderFromReferencePath)')">$(_Win32BlazorWebViewAotLoaderFromReferencePath)</_Win32BlazorWebViewAotLoaderPath>
+
+      <Win32BlazorWebViewAotLoaderEmbedded Condition="'$(_Win32BlazorWebViewAotLoaderPath)' != ''">true</Win32BlazorWebViewAotLoaderEmbedded>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'$(_Win32BlazorWebViewAotLoaderPath)' != ''">
+      <EmbeddedResource Include="$(_Win32BlazorWebViewAotLoaderPath)">
+        <LogicalName>runtimes/$(_Win32BlazorWebViewAotLoaderRid)/native/WebView2Loader.dll</LogicalName>
+        <!-- A native dependency the loader probe reads by name, not a file a page can request — so it stays out of any site
+             manifest the application generates for itself. -->
+        <ExcludeFromManifest>true</ExcludeFromManifest>
+      </EmbeddedResource>
+    </ItemGroup>
+
+    <Warning Condition="'$(_Win32BlazorWebViewAotLoaderPath)' == ''"
+             Text="Win32BlazorWebViewAot: found no $(_Win32BlazorWebViewAotLoaderRid) WebView2Loader.dll to embed, so the loose copy stays beside the executable. Set Win32BlazorWebViewAotLoaderDir if yours is somewhere this project cannot see." />
+    <Message Importance="High" Condition="'$(_Win32BlazorWebViewAotLoaderPath)' != ''"
+             Text="Win32BlazorWebViewAot: embedded the $(_Win32BlazorWebViewAotLoaderRid) WebView2Loader.dll from '$(_Win32BlazorWebViewAotLoaderPath)' as 'runtimes/$(_Win32BlazorWebViewAotLoaderRid)/native/WebView2Loader.dll'." />
+  </Target>
+
+  <!--
+    A loader that lives inside the assembly must not also ship beside it: same idea as the embedded content above. Only that file
+    is removed — a self-contained JIT publish puts real dependencies under runtimes\, and those must stay. Gated on having
+    actually embedded one, so a build that could not find a loader keeps the loose copy that makes it run.
+  -->
   <Target Name="Win32BlazorWebViewAotRemoveEmbeddedLoaderFromPublish"
           AfterTargets="ComputeFilesToPublish"
-          Condition="'$(Win32BlazorWebViewAotEmbedWebView2Loader)' == 'true'">
+          Condition="'$(Win32BlazorWebViewAotLoaderEmbedded)' == 'true'">
 
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"

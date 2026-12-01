@@ -12,8 +12,9 @@ namespace Win32BlazorWebViewAot.BlazorBorderless
 	/// <remarks>
 	/// <para>
 	/// This is the other direction from what <c>Pages/Home.razor</c> does. A component calls JavaScript through
-	/// <see cref="IJSRuntime"/>; anything on the page — inline script, a vendored library, a bookmarklet — calls into .NET
-	/// through the global <c>DotNet</c> that <c>_framework/blazor.webview.js</c> installs. Both need the target to carry
+	/// <see cref="IJSRuntime"/>; anything on the page — a script file such as <c>wwwroot/js/bridge.js</c>, a vendored library,
+	/// a bookmarklet — calls into .NET through the global <c>DotNet</c> that <c>_framework/blazor.webview.js</c> installs. Both
+	/// need the target to carry
 	/// <see cref="JSInvokableAttribute"/> and both name the declaring assembly as JS's first argument.
 	/// </para>
 	/// <para>

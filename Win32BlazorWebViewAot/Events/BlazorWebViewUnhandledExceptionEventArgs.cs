@@ -1,7 +1,8 @@
 namespace Win32BlazorWebViewAot
 {
 	/// <summary>
-	/// Carries an exception thrown by work Blazor dispatched to the UI thread.
+	/// Carries a failure that nobody awaited, so the application decides whether the process continues. Work you awaited yourself is
+	/// not reported here — its task faults and you catch it.
 	/// </summary>
 	public sealed class BlazorWebViewUnhandledExceptionEventArgs(Exception exception) : EventArgs
 	{

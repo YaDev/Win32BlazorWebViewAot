@@ -22,7 +22,16 @@ namespace Win32BlazorWebViewAot
 		/// </remarks>
 		IWin32BlazorWebViewAotBuilder UseSharedCoreWebView2Environment(IComObject<ICoreWebView2Environment> environment);
 
-		/// <inheritdoc cref="UseSharedCoreWebView2Environment(IComObject{ICoreWebView2Environment})"/>
+		/// <summary>
+		/// Shares one WebView2 environment across every view resolved from these services, created on demand by
+		/// <paramref name="factory"/> instead of handed over ready.
+		/// </summary>
+		/// <remarks>
+		/// Nothing enforces the thread rule, so it is worth stating where creation actually happens: the factory runs once, on whichever
+		/// view asks first — not on a thread this package picks. That is why sharing belongs to windows on one UI thread, and why the token you
+		/// pass to <see cref="ICoreWebView2EnvironmentProvider.GetEnvironmentAsync"/> does not reach the factory: it would let one view cancel
+		/// everybody's browser. A creation that fails is retried by the next view rather than kept.
+		/// </remarks>
 		IWin32BlazorWebViewAotBuilder UseSharedCoreWebView2Environment(Func<IServiceProvider, CancellationToken, ValueTask<IComObject<ICoreWebView2Environment>>> factory);
 	}
 }

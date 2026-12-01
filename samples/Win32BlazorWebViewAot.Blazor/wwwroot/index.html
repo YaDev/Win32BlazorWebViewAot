@@ -4,6 +4,20 @@
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<!--
+		Everything the page may load has to come from this app's own origin: default-src is the fallback for scripts, styles, images
+		and fonts alike, base-uri stops an injected <base> tag sending relative URLs somewhere else, and object-src 'none' rules out
+		<object>/<embed>. That is all a WebView application needs: no ws:/wss: allow-list, because Blazor's WebView transport carries its
+		traffic over chrome.webview messaging rather than a network connection, and no 'unsafe-eval', because the transport never
+		evaluates a string either. Measured, not assumed: the app boots and interop completes under exactly this policy.
+
+		Two costs, both worth paying. Inline <script> blocks and inline event handlers are blocked, which is why every line of page JS in
+		this sample lives in js/bridge.js; allow them instead with 'unsafe-hashes' plus a 'sha256-…' that has to be recomputed on every
+		edit. And C# cannot ask for code as a string — JS.InvokeAsync("eval", …) is refused here, so the components call named functions on
+		window (win32aotblazorSetTitle, win32aotblazorReadViewport) instead of evaluating one. frame-ancestors is the directive left out on
+		purpose: browsers ignore it in a meta-tag policy, and only the host could send it as a response header.
+	-->
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'" />
 	<title>Win32BlazorWebViewAot Sample</title>
 	<base href="/" />
 	<link rel="stylesheet" href="css/app.css" />
@@ -21,24 +35,8 @@
 	</div>
 
 	<script src="_framework/blazor.webview.js"></script>
-	<script>
-		// The other direction of interop: this inline script calls INTO .NET with no component and no IJSRuntime. The target is
-		// the [JSInvokable] GetAppInfo in DotNetBridge.cs, and the first argument names its assembly — a string, so a typo fails
-		// at runtime rather than at build. It has to be invokeMethodAsync: the synchronous DotNet.invokeMethod is Blazor
-		// WebAssembly only and throws "isn't supported" here, so even a plain string comes back as a promise.
-		//
-		// The listener is delegated because the button itself is rendered by Home.razor after startup, and its answers are kept
-		// in .NET state and rendered by Blazor — writing into the component's subtree from here would be wiped by the next render.
-		document.addEventListener('click', (event) => {
-			if (!event.target.closest('#btn-bridge')) {
-				return;
-			}
-
-			DotNet.invokeMethodAsync('Win32BlazorWebViewAot.Blazor', 'GetAppInfo')
-				.catch((error) => DotNet.invokeMethodAsync(
-					'Win32BlazorWebViewAot.Blazor', 'ReportBridgeFailure', String(error)));
-		});
-	</script>
+	<!-- Calls into .NET through the [JSInvokable] bridge. A file rather than an inline block, for the policy above. -->
+	<script src="js/bridge.js"></script>
 </body>
 
 </html>

@@ -29,7 +29,7 @@
 		<section class="card">
 			<h2>[JSInvokable]: JS calls .NET</h2>
 			<p class="note">
-				Inline script in <code>index.html</code> calls the static <code>GetAppInfo</code> in <code>DotNetBridge.cs</code>.
+				<code>js/bridge.js</code> calls the static <code>GetAppInfo</code> in <code>DotNetBridge.cs</code>.
 				.NET answers through an event, so this list is rendered by Blazor like everything else.
 			</p>
 			<div class="row">
@@ -54,7 +54,34 @@
 				Drag the caption to move the window, double-click it to maximize, drag any frame edge to resize — all handled by
 				Windows, not this page. For a page-drawn title bar see <code>Win32BlazorWebViewAot.BlazorBorderless</code>.
 			</p>
+			<div class="row">
+				<button id="btn-icon">Swap the window icon</button>
+			</div>
+			<p class="note">
+				The button runs raw JS in <code>js/bridge.js</code> → the <c>[JSInvokable]</c> method <code>ToggleWindowIcon</code> →
+				<code>window.Icon = …</code> in C#. Watch the caption and taskbar: app icon, an embedded second icon, then
+				<code>null</code> back to the exe fallback.
+			</p>
 			<pre class="readout">caption: Windows draws it · page chrome: none</pre>
+		</section>
+
+		<section class="card">
+			<h2>Sizing from the page</h2>
+			<p class="note">
+				<code>Width</code>, <code>Height</code> and <code>Resize</code> take physical pixels, so these buttons write the size
+				straight to the window. The minimum set in <code>Program.cs</code> stops a border drag at 800 × 520 and deliberately
+				does not stop these calls.
+			</p>
+			<div class="row">
+				<button @onclick="() => DotNetBridge.ResizeWindow(1280, 800)">1280 × 800</button>
+				<button @onclick="() => DotNetBridge.ResizeWindow(1920, 1200)">1920 × 1200</button>
+				<button @onclick="DotNetBridge.CenterWindow">Centre on screen</button>
+			</div>
+			<p class="note">
+				Plain C# handlers — <code>DotNetBridge.ResizeWindow</code> → <c>window.Resize(…)</c>. A component already runs inside
+				.NET on the window's own thread, so moving the window needs no JavaScript round-trip.
+			</p>
+			<pre class="readout">size: written by the page · limits: border drags only</pre>
 		</section>
 	</div>
 </div>
@@ -102,16 +129,16 @@
 		count++;
 		rendered = DateTime.Now.ToString("HH:mm:ss");
 
-		// One eval does two things: write document.title, then hand it back so the readout proves the value crossed
-		// the boundary instead of being invented in C#. The call round-trips through the window.external bridge.
-		title = await JS.InvokeAsync<string>("eval",
-			$"document.title = 'Win32BlazorWebViewAot Sample — clicks {count}'; document.title");
+		// A named function in js/bridge.js writes document.title and hands it back, so the readout proves the value crossed
+		// the boundary instead of being invented in C#. Not `eval`: asking IJSRuntime for a string to evaluate is exactly what
+		// the page's Content Security Policy forbids, and the call fails with an 'unsafe-eval' violation.
+		title = await JS.InvokeAsync<string>("win32aotblazorSetTitle",
+			$"Win32BlazorWebViewAot Sample — clicks {count}");
 	}
 
 	private async Task ReadViewportAsync()
 	{
-		viewport = await JS.InvokeAsync<string>("eval",
-			"window.innerWidth + 'x' + window.innerHeight + ' at dpr ' + window.devicePixelRatio");
+		viewport = await JS.InvokeAsync<string>("win32aotblazorReadViewport");
 		rendered = DateTime.Now.ToString("HH:mm:ss");
 	}
 }

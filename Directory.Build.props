@@ -1,0 +1,28 @@
+<Project>
+
+  <!--
+    Defaults shared by every project in this repository: the library, its four samples, and its two test projects.
+
+    Only settings that are genuinely identical everywhere belong here, and only where a different answer would be a mistake rather
+    than a preference — a sample that quietly drops `<Nullable>` today compiles with nullable warnings suppressed and reads as if
+    it were clean. Package versions are deliberately not here; they are in Directory.Packages.props, which is the file NuGet reads
+    for that.
+
+    This file is imported before each project body, so any project can still override what is listed (samples/… sets its own
+    AssemblyName and RootNamespace as usual). What it cannot do by accident anymore is disagree about the baseline.
+  -->
+  <PropertyGroup>
+    <!-- Nullable reference types on everywhere: the library's public surface is annotated, and a consumer project that opts out
+         loses the warnings without gaining anything. -->
+    <Nullable>enable</Nullable>
+
+    <!-- The repository builds against one SDK (see global.json), so there is no project that needs an older language version. -->
+    <LangVersion>latest</LangVersion>
+
+    <!-- Nothing here ships to NuGet except the library, which states `<IsPackable>true</IsPackable>` itself. Defaulting the other
+         way meant every new sample or test project had to remember to say false, and one that forgot became a second package in
+         `dotnet pack` output. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

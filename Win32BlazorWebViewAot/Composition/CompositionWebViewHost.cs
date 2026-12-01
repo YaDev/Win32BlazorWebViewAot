@@ -1,13 +1,13 @@
 // The WebView2 half of a window: an ICoreWebView2CompositionController wired into the visual tree, plus the input and
 // cursor plumbing only composition hosting needs. Knows nothing about Blazor.
-// Why it stays separate from WebView2AotBlazorManager: "Layers" in doc/DESIGN.md.
+// Why it stays separate from WebView2AotBlazorManager: "Layers" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot
 {
 	/// <summary>
 	/// Hosts a WebView2 browser as a visual in a window's composition tree and forwards native input to it.
 	/// </summary>
-	public sealed class CompositionWebViewHost : IDisposable
+	internal sealed class CompositionWebViewHost : IDisposable
 	{
 		private readonly Win32Window _window;
 		private IComObject<ICoreWebView2CompositionController>? _compositionController;
@@ -25,6 +25,9 @@ namespace Win32BlazorWebViewAot
 			ArgumentNullException.ThrowIfNull(window);
 
 			_window = window;
+
+			// Start from where the window actually stands: a view created before Show() has nothing to render yet.
+			_windowVisible = window.IsVisible;
 			Target = new CompositionTarget(window.Handle);
 			window.AttachComposition(this);
 			Target.Resize(window.ClientRect);
@@ -60,8 +63,19 @@ namespace Win32BlazorWebViewAot
 					var target = new CompositionDropTarget(_window.Handle, () => _compositionController);
 					var result = Native.RegisterDragDrop(_window.Handle, target);
 
-					// Already registered means a previous host on this HWND never revoked — take it over rather than fail.
-					if (result.IsError && result.Value != DragdropAlreadyRegistered)
+					// A stale registration — one a previous holder of this HWND never revoked — comes back as
+					// DRAGDROP_E_ALREADYREGISTERED, or as DRAGDROP_E_INVALIDHWND when the window gained its composition visual
+					// after that registration was made and OLE's record for the HWND went stale. Either way OLE keeps routing
+					// drops to whatever it already holds, so taking over means revoking first and registering again; storing
+					// this target while OLE still points elsewhere would leave drops going to a controller nobody can reach.
+					// A genuinely unusable HWND fails the retry too and still throws below.
+					if (result.Value is DragdropAlreadyRegistered or DragdropInvalidHwnd)
+					{
+						_ = Native.RevokeDragDrop(_window.Handle);
+						result = Native.RegisterDragDrop(_window.Handle, target);
+					}
+
+					if (result.IsError)
 					{
 						OleApartment.Release();
 						throw new InvalidOperationException(
@@ -128,7 +142,10 @@ namespace Win32BlazorWebViewAot
 
 				var clientRect = _window.ClientRect;
 				baseController.Bounds = clientRect;
-				baseController.IsVisible = true;
+
+				// What the browser is shown for is decided by the two owners below, not by this method: a view the app hid
+				// before startup finished must stay hidden, and so must one whose window was hidden while it initialized.
+				ApplyVisibility();
 				Target.Resize(clientRect);
 			}
 			catch
@@ -162,19 +179,57 @@ namespace Win32BlazorWebViewAot
 			}
 		}
 
-		/// <summary>Hides or shows the browser (a minimized window should not keep rendering).</summary>
-		internal void SetVisible(bool isVisible)
+		// Two independent reasons to stop rendering: the window is minimized or hidden, and the application asked for an
+		// invisible view. Each owner sets its own flag and the answer is the AND of both, computed here — a plain write from
+		// either side lets one owner undo the other, so a resize used to re-show a view the app had hidden.
+		private bool _windowVisible = true;
+		private bool _contentVisible = true;
+
+		/// <summary>
+		/// Hides or shows the browser because the window did: minimized, restored, hidden or shown. Before the browser exists
+		/// the request is only remembered and applied when it is created.
+		/// </summary>
+		internal void SetWindowVisible(bool visible)
 		{
-			if (_controller is { } controller)
+			if (_windowVisible == visible)
 			{
-				try
-				{
-					controller.IsVisible = isVisible;
-				}
-				catch (Exception)
-				{
-					// Ignored: the browser is going away.
-				}
+				return;
+			}
+
+			_windowVisible = visible;
+			ApplyVisibility();
+		}
+
+		/// <summary>
+		/// Hides or shows the browser because the application asked it to. Remembered until the browser exists, so setting it
+		/// during startup is not lost.
+		/// </summary>
+		internal void SetContentVisible(bool visible)
+		{
+			if (_contentVisible == visible)
+			{
+				return;
+			}
+
+			_contentVisible = visible;
+			ApplyVisibility();
+		}
+
+		/// <summary>Pushes the combined decision to the browser, which is the only thing that ever gets written.</summary>
+		private void ApplyVisibility()
+		{
+			if (_controller is not { } controller)
+			{
+				return;
+			}
+
+			try
+			{
+				controller.IsVisible = _windowVisible && _contentVisible;
+			}
+			catch (Exception)
+			{
+				// Ignored: the browser is going away.
 			}
 		}
 
@@ -234,8 +289,13 @@ namespace Win32BlazorWebViewAot
 				return false;
 			}
 
-			// S_OK means handled; anything else (including a browser that just died) means carry on with the normal loop.
-			return _inPlaceActiveObject.Object.TranslateAccelerator(messageAddress).IsSuccess;
+			// S_OK only. This is IOleInPlaceActiveObject, whose contract answers S_FALSE for "the message was not translated"
+			// and instructs the container to do its own translation in exactly that case; a success-code test (SUCCEEDED is
+			// >= 0) would swallow S_FALSE and skip TranslateMessage. A composition-hosted page builds text from the key events
+			// it receives, so typing survives either way here — the strict test is what the contract asks for, and it is what a
+			// windowed hosting mode or an older runtime would need. Anything else, including a browser that just died, leaves
+			// the message to the normal loop.
+			return _inPlaceActiveObject.Object.TranslateAccelerator(messageAddress).Value == 0;
 		}
 
 		private void SendMouse(COREWEBVIEW2_MOUSE_EVENT_KIND kind, uint keyStates, uint mouseData, POINT clientPoint)
@@ -255,6 +315,7 @@ namespace Win32BlazorWebViewAot
 
 		// OLE drag-registration failures are not HRESULTs in the system range, so DirectN exposes no fields for them.
 		private const int DragdropAlreadyRegistered = unchecked((int)0x80040100);
+		private const int DragdropInvalidHwnd = unchecked((int)0x80040101);
 		private const int DragdropNotRegistered = unchecked((int)0x80040001);
 
 		/// <summary>
@@ -268,10 +329,16 @@ namespace Win32BlazorWebViewAot
 				return;
 			}
 
-			var result = Native.RevokeDragDrop(_window.Handle);
-			System.Diagnostics.Debug.Assert(
-				result.IsSuccess || result.Value == DragdropNotRegistered,
-				$"RevokeDragDrop failed with 0x{result.Value:x8}");
+			// The registration belongs to the HWND, so a host that another one replaced must not revoke it: doing so would
+			// unregister the newer target and leave that host believing drops are enabled. Its own apartment reference is still
+			// released below, because that count is per host.
+			if (_window.IsAttachedComposition(this))
+			{
+				var result = Native.RevokeDragDrop(_window.Handle);
+				System.Diagnostics.Debug.Assert(
+					result.IsSuccess || result.Value == DragdropNotRegistered,
+					$"RevokeDragDrop failed with 0x{result.Value:x8}");
+			}
 
 			OleApartment.Release();
 		}
@@ -303,6 +370,19 @@ namespace Win32BlazorWebViewAot
 			ReleaseDropTarget();
 			ReleaseBrowser();
 			Target.Dispose();
+		}
+
+		/// <summary>
+		/// Drops a browser that a start attempt created but never finished with, so a later attempt can create a fresh one.
+		/// The host stays usable: it belongs to the window, not to one attempt, and its composition visual and drop registration
+		/// are exactly what the next browser needs.
+		/// </summary>
+		internal void ResetBrowser()
+		{
+			if (!_isDisposed)
+			{
+				ReleaseBrowser();
+			}
 		}
 
 		private void ReleaseBrowser()

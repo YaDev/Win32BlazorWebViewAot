@@ -31,6 +31,20 @@
 	<script>
 		// Scenario 22 drives a real top-level navigation from the page, so the host policy is what decides.
 		window.win32aotblazorNavigate = (uri) => { window.location.href = uri; };
+
+		// Scenario 40 has to name the call id of an interop call that never settles, because that id is what a hostile page
+		// forges. The host forwards every such call as a `__bwv:["BeginInvokeJS",<id>,…]` frame and page script sees those frames
+		// too, so recording them here is enough. Registered before blazor.webview.js so that none are missed.
+		window.__interopCallFrames = [];
+		window.chrome.webview.addEventListener('message', (event) => {
+			const frame = typeof event.data === 'string' ? event.data : '';
+			if (frame.startsWith('__bwv:["BeginInvokeJS",')) {
+				window.__interopCallFrames.push(frame);
+			}
+		});
+
+		// Joined rather than returned as an array: one string crosses interop with no collection to bind.
+		window.win32aotblazorInteropCallFrames = () => window.__interopCallFrames.join('\n');
 	</script>
 
 	<script src="_framework/blazor.webview.js"></script>

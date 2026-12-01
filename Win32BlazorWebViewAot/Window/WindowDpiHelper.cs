@@ -1,5 +1,5 @@
-// DPI handling for a per-monitor-v2 aware window, plus the resize-target math from:
-//   ResizePixels      = ceil(ResizeBorderDIP * DPI / 96)
+// DPI handling for a per-monitor-v2 aware window. The resize-target math it implements:
+//   ResizePixels       = ceil(ResizeBorderDIP * DPI / 96)
 //   EffectiveResizeDIP = max(4, ConfiguredResizeDIP)
 
 namespace Win32BlazorWebViewAot
@@ -12,7 +12,7 @@ namespace Win32BlazorWebViewAot
 		/// <summary>The DPI a DIP is defined against.</summary>
 		public const int BaseDpi = 96;
 
-		/// <summary>the resize hit target may never be smaller than this, however small it is configured.</summary>
+		/// <summary>The smallest a resize hit target may be, however small the application configures it.</summary>
 		public const int MinimumResizeBorderDip = 4;
 
 		/// <summary>
@@ -25,18 +25,20 @@ namespace Win32BlazorWebViewAot
 		private static bool _awarenessSet;
 
 		/// <summary>
-		/// Makes the process per-monitor DPI aware (v2), which is what makes <c>WM_DPICHANGED</c> and
-		/// <c>GetDpiForWindow</c> meaningful. Call it once, before any window is created.
+		/// Makes the process per-monitor DPI aware (v2) — what makes <c>WM_DPICHANGED</c> and <c>GetDpiForWindow</c> meaningful —
+		/// unless the application asked us not to. Returns whether this call is the one that asked Windows: false both when the host
+		/// opted out and when an earlier window already settled it.
 		/// </summary>
 		/// <remarks>
-		/// It is a no-op when the process already declared awareness through its application manifest (the call then
-		/// fails with E_ACCESSDENIED, which is the expected outcome rather than an error).
+		/// The call is a no-op in effect when the process already declared awareness through its application manifest — Windows lets
+		/// one caller win and answers E_ACCESSDENIED to the rest, which is an expected outcome rather than an error. Whether the probe
+		/// is internal: "we left the process alone" and "we asked and were refused" look identical from outside a running process.
 		/// </remarks>
-		public static void EnsurePerMonitorDpiAwareness()
+		internal static bool TryEnsurePerMonitorDpiAwareness(bool requested)
 		{
-			if (_awarenessSet)
+			if (!requested || _awarenessSet)
 			{
-				return;
+				return false;
 			}
 
 			_awarenessSet = true;
@@ -48,6 +50,8 @@ namespace Win32BlazorWebViewAot
 			{
 				// Older OS, or awareness already fixed by the manifest. Either way the window still works at system DPI.
 			}
+
+			return true;
 		}
 
 		/// <summary>The DPI of <paramref name="hwnd"/>, falling back to 96 when the API is unavailable.</summary>
@@ -64,18 +68,25 @@ namespace Win32BlazorWebViewAot
 			}
 		}
 
-		/// <summary>Converts a DIP length to physical pixels at <paramref name="dpi"/>, rounding up.</summary>
+		/// <summary>
+		/// Converts a DIP length to whole physical pixels at <paramref name="dpi"/>, rounding up. Rounding up rather than to nearest
+		/// is deliberate for hit targets: a border rounded down can become unreachable, and one extra pixel of grab band costs nothing.
+		/// </summary>
 		public static int DipToPixel(int dip, uint dpi) => (int)Math.Ceiling(dip * (double)dpi / BaseDpi);
 
-		/// <summary>Converts a DIP length to physical pixels at <paramref name="dpi"/>, rounding to nearest.</summary>
+		/// <summary>
+		/// Converts a DIP length to physical pixels at <paramref name="dpi"/> as a fraction — this overload rounds nothing, so it suits
+		/// geometry that stays sub-pixel honest (composition sizes, offsets) and is rounded once at the point it becomes an integer.
+		/// </summary>
 		public static double DipToPixel(double dip, uint dpi) => dip * dpi / BaseDpi;
 
 		/// <summary>Converts physical pixels to DIP at <paramref name="dpi"/>.</summary>
 		public static double PixelToDip(int pixels, uint dpi) => pixels * (double)BaseDpi / dpi;
 
 		/// <summary>
-		/// The resize border to use for hit-testing: never below <see cref="MinimumResizeBorderDip"/> DIP (
-		/// floor), converted to whole pixels by rounding up so the target stays reachable at high DPI.
+		/// The resize border to use for hit-testing: the configured DIP value, raised to the
+		/// <see cref="MinimumResizeBorderDip"/> floor, then converted to whole pixels by rounding up so the target stays reachable at
+		/// high DPI.
 		/// </summary>
 		public static int GetResizeBorderPixels(int configuredResizeBorderDip, uint dpi)
 		{

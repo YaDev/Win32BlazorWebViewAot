@@ -30,7 +30,18 @@ namespace Win32BlazorWebViewAot.BlazorBorderless
 			{
 				Services = services,
 				HostPage = "wwwroot/index.html",
+
+				// Sizes are physical pixels — the unit of WindowRect. 1600 × 950 leaves desktop visible on all four sides of a
+				// 1920 × 1080 display, and the minimum is where sizing at the border stops; a size set from code is not stopped.
+				Width = 1600,
+				Height = 950,
+				MinWidth = 800,
+				MinHeight = 520,
 			};
+
+			// Centred before the window first appears, so placement is never a visible jump. At this size the position Windows
+			// picks by default can reach past an edge on a smaller display.
+			window.Center();
 
 			// The title bar drives the window through this holder; components inject it.
 			services.GetRequiredService<AppWindow>().Attach(window);
@@ -39,6 +50,7 @@ namespace Win32BlazorWebViewAot.BlazorBorderless
 
 			window.UnhandledException += (_, eventArgs) =>
 			{
+				// A page that Run() starts for you has no task to hold, so this is where a failed startup arrives as well.
 				var logger = services.GetService<ILogger<BlazorWebView>>();
 				logger?.LogCritical(eventArgs.Exception, "Unhandled exception in dispatched work.");
 
@@ -46,21 +58,10 @@ namespace Win32BlazorWebViewAot.BlazorBorderless
 				eventArgs.Handled = true;
 			};
 
-			window.Show();
 
-			// StartAsync awaits WebView2 creation, and those COM callbacks are delivered by this thread's message loop —
-			// so it must not be awaited before Run(). The queue's synchronization context resumes it inside the pump.
-			var startup = window.StartAsync();
-			startup.ContinueWith(
-				t => services.GetService<ILogger<BlazorWebView>>()?.LogCritical(t.Exception, "Startup failed."),
-				CancellationToken.None,
-				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-				TaskScheduler.Default);
-
-			var exitCode = window.Run();
-
-			// Run() returned because the HWND is gone; surface a startup failure as a non-zero exit code.
-			return startup.IsFaulted ? 1 : exitCode;
+			// Run() starts the page at its first pass through the message loop — every await in startup is delivered by that pump,
+			// which is why starting it must never be awaited before the loop exists — then returns once this window is gone.
+			return window.Run();
 		}
 
 		private static IServiceProvider CreateServices()

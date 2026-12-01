@@ -11,13 +11,18 @@ namespace Win32BlazorWebViewAot
 	/// <remarks>
 	/// <para>
 	/// The build targets (<c>build/Win32BlazorWebViewAot.targets</c>) turn the application's static web assets into
-	/// <c>EmbeddedResource</c> items whose logical name is the site path with every separator written as a dot —
-	/// <c>wwwroot/index.html</c>, <c>wwwroot._framework.blazor.webview.js</c>. <see cref="EmbeddedFileProvider"/> reads
-	/// exactly that shape, dots being how the CLR spells a folder inside a manifest resource name.
+	/// <c>EmbeddedResource</c> items whose name IS the site path — <c>wwwroot/index.html</c>,
+	/// <c>wwwroot/_framework/blazor.webview.js</c> — and <see cref="EmbeddedResourceFileProvider"/> answers requests by that name.
 	/// </para>
 	/// <para>
-	/// Probing an assembly for those names is cheap but not free (<see cref="Assembly.GetManifestResourceNames"/> walks
-	/// the module), and every view on an app asks the same question, so the answer is kept per assembly and base folder.
+	/// An assembly with nothing under the base folder gets <see langword="null"/> rather than an empty provider: that is the normal
+	/// case for a library, and for an application that keeps its content in a folder beside the executable, and it lets callers skip
+	/// composing a source that could never answer. Nothing here throws — a window must not fail to open because of how somebody
+	/// else's resources were named.
+	/// </para>
+	/// <para>
+	/// Enumerating an assembly's resource names is not free and every view on an app asks the same question, so the answer is kept
+	/// per assembly and base folder.
 	/// </para>
 	/// </remarks>
 	internal static class EmbeddedContent
@@ -46,21 +51,13 @@ namespace Win32BlazorWebViewAot
 				return null;
 			}
 
-			// EmbeddedFileProvider matches "wwwroot.<path>"; a name that does not start with the folder plus its dot is
-			// somebody else's resource, so this probe says "no embedded site" without constructing anything.
-			return Cache.GetOrAdd((target, baseFolder), static key =>
-			{
-				var prefix = key.BaseFolder + ".";
-				foreach (var name in key.Assembly.GetManifestResourceNames())
-				{
-					if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-					{
-						return new EmbeddedFileProvider(key.Assembly, key.BaseFolder);
-					}
-				}
+			return Cache.GetOrAdd((target, baseFolder), static key => CreateProvider(key.Assembly, key.BaseFolder));
+		}
 
-				return null;
-			});
+		private static IFileProvider? CreateProvider(Assembly assembly, string baseFolder)
+		{
+			var provider = new EmbeddedResourceFileProvider(assembly, baseFolder);
+			return provider.IsEmpty ? null : provider;
 		}
 	}
 }

@@ -28,6 +28,27 @@ public static class BackgroundWorkState
 	public static int Clicks => Volatile.Read(ref _clicks);
 
 	/// <summary>
+	/// What the page's text field received from real keystrokes. A composition-hosted page only sees characters the host
+	/// translated and dispatched, so this is the observable that proves keyboard translation still runs.
+	/// </summary>
+	public static string? TypedText { get; internal set; }
+
+	/// <summary>
+	/// Scenario 40: the call id of the interop call this page parked, read back out of the frame the host sent for it. Null
+	/// until the probe finds it — which is itself a failure worth reporting, because nothing can be forged without an id.
+	/// </summary>
+	public static string? ForeignProbeCallId { get; set; }
+
+	/// <summary>Scenario 40: whether the WebView was handed over to the page that forges the reply.</summary>
+	public static bool ForeignProbeNavigated { get; set; }
+
+	/// <summary>
+	/// Scenario 40: how the parked interop call finally ended. It can only end when the host releases it, so a non-null value
+	/// after the window closed means the abandoned awaiter was let go rather than left hanging.
+	/// </summary>
+	public static string? ParkedInteropEnded { get; set; }
+
+	/// <summary>
 	/// The last failure the component caught, including failures that happened after its view was gone. Not a scenario
 	/// failure in itself: the point is that it stayed here instead of escaping to the host's unhandled-exception path.
 	/// </summary>
@@ -41,7 +62,11 @@ public static class BackgroundWorkState
 		Volatile.Write(ref _jsStarted, 0);
 		Volatile.Write(ref _jsFinished, 0);
 		Volatile.Write(ref _clicks, 0);
+		TypedText = null;
 		LastFailure = null;
+		ForeignProbeCallId = null;
+		ForeignProbeNavigated = false;
+		ParkedInteropEnded = null;
 	}
 
 	internal static int IncrementStarted() => Interlocked.Increment(ref _started);

@@ -1,0 +1,53 @@
+# EditorConfig — https://editorconfig.org
+#
+# Formatting only. No analyzer or compiler severities are set here on purpose: `dotnet build` does not enforce code style unless a
+# project turns on EnforceCodeStyleInBuild, so this file guides editors and leaves the build's warning budget exactly as the
+# analyzers configured it. Where the repository is genuinely mixed, nothing is prescribed rather than half-prescribed — see the
+# notes inline.
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Line endings are deliberately not set. Git normalises them on check-in (core.autocrlf), so a rule here would rewrite whole files
+# the first time someone saved them in an editor and bury real changes in whitespace diffs.
+
+[*.{cs,vb}]
+indent_style = space
+indent_size = 4
+tab_width = 4
+
+# Braces on their own line is what every project here uses, for every construct.
+csharp_new_line_before_open_brace = all
+
+# Single-statement blocks are braced throughout; the rule keeps new code from drifting.
+csharp_prefer_braces = true:suggestion
+
+# `this.` is not used in this codebase — fields and parameters are named so they do not need it.
+dotnet_style_qualification_for_field = false:suggestion
+dotnet_style_qualification_for_property = false:suggestion
+dotnet_style_qualification_for_method = false:suggestion
+
+# Namespace declarations are mixed (file-scoped in newer files, block-scoped in older ones), so no style is imposed here.
+# Fixing that is a rename-sized change of its own; until then an editor must not offer to "fix" 70 files at once.
+
+# MSBuild files: two spaces, and the long Condition="…" attributes stay on one line each — they read as one sentence.
+[*.{csproj,props,targets}]
+indent_style = space
+indent_size = 2
+
+[*.{json,yml,yaml}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+indent_style = space
+indent_size = 2
+# Two trailing spaces are Markdown's hard line break, so trimming them would change the rendered text.
+trim_trailing_whitespace = false
+
+[*.xml]
+indent_style = space
+indent_size = 2

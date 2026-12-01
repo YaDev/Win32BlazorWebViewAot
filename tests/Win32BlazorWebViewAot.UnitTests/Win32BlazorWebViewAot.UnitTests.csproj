@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Fast unit tests for the library's pure logic: message-parameter packing, hit-test bands, DPI math, the default
+    navigation policy, hardening defaults, host-page resolution and .ico container parsing. No window, no COM object,
+    no browser and no message pump here — those belong to Win32BlazorWebViewAot.LifetimeTests, which drives real
+    windows and a real WebView2 runtime and takes minutes rather than seconds.
+
+    The package build assets (build/Win32BlazorWebViewAot.props and .targets) are deliberately NOT imported: this
+    project is not pretending to be a NuGet consumer, so it must not acquire static-web-asset wiring, content
+    embedding or WebView2 loader copying. It references the library directly, exactly as the harness does.
+
+    Package versions are not stated here: they come from Directory.Packages.props, like every other project in this repository.
+  -->
+
+  <PropertyGroup>
+    <!-- Same floor as the library: its public surface uses the projected Windows SDK types. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The icon tests call user32 through the library's own interop, which is pointer-based. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Win32BlazorWebViewAot.UnitTests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <!--
+      PhysicalFileProvider — which the host-page tests use to stand in for content compiled into an assembly — is not part of what
+      the library exposes, so it is referenced directly; its version sits with every other package here in Directory.Packages.props.
+    -->
+    <PackageReference Include="Microsoft.Extensions.FileProviders.Physical" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A real .ico the container tests parse, so they assert against genuine icon data rather than only hand-built bytes. -->
+    <Content Include="assets\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    A site compiled into THIS assembly under the same convention the build targets use for an application — resource name IS the
+    site path, separators included — so the embedded-content tests ask a real provider for content carried inside a real assembly
+    instead of standing in with a disk provider. No manifest and no package build assets are involved: that is exactly what
+    EmbeddedResourceFileProvider reads, and nothing else has to agree with it.
+  -->
+  <ItemGroup>
+    <EmbeddedResource Include="testsite\index.html" LogicalName="testsite/index.html" />
+    <EmbeddedResource Include="testsite\css\app.css" LogicalName="testsite/css/app.css" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Win32BlazorWebViewAot\Win32BlazorWebViewAot.csproj" />
+  </ItemGroup>
+
+</Project>

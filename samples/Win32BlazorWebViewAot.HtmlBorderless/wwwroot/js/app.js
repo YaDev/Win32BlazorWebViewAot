@@ -12,7 +12,8 @@ titlebar.addEventListener('mousedown', (event) => {
 	}
 });
 
-titlebar.addEventListener('dblclick', () => send('win:maximize'));
+// No dblclick listener: the mousedown above hands the pointer to the native move loop, so a DOM click pair never
+// completes. Win32Window.BeginDrag re-detects the double-click from Win32 facts and maximizes or restores itself.
 
 // Caption buttons must click, not drag: swallow their mousedown before it bubbles to the bar.
 for (const button of document.querySelectorAll('.caption-buttons')) {

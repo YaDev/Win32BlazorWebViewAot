@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<!--
+		Same policy as the plain HTML sample: everything the page may load comes from this app's own origin. No 'unsafe-inline' —
+		Vite emits CSS and JS as files, never inline — and no 'unsafe-eval', which React does not need either.
+
+		frame-ancestors is deliberately absent: browsers ignore it in a meta-tag policy, so only the host could send it.
+	-->
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'" />
+	<title>Win32BlazorWebViewAot React Sample</title>
+	<!--
+		The JavaScript half of Blazor: this is what puts window.DotNet on the page, so it is how a React component calls a
+		[JSInvokable] method. The file itself is supplied by the build (see Win32BlazorWebViewAot.targets), not by npm, so Vite
+		must not try to bundle it — vite.config.ts keeps this path external and writes the tag here at build time.
+	-->
+	<!-- blazor.webview -->
+</head>
+
+<body>
+	<div id="root"></div>
+	<script type="module" src="/src/main.tsx"></script>
+</body>
+
+</html>

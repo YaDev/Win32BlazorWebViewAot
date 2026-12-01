@@ -10,6 +10,9 @@ namespace Win32BlazorWebViewAot
 	{
 		private readonly Win32MessageQueue _queue = queue ?? throw new ArgumentNullException(nameof(queue));
 
+		/// <summary>Work posted here can never run, because this queue's pump is gone.</summary>
+		internal bool IsStale => _queue.IsComplete;
+
 		/// <summary>
 		/// Queues the callback. Posting never throws: once the queue is closed the callback is dropped, which matches
 		/// a thread that has left its message loop.

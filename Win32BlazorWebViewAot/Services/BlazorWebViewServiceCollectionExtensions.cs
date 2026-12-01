@@ -14,12 +14,17 @@ namespace Win32BlazorWebViewAot
 		/// <example>
 		/// <code>
 		/// var services = new ServiceCollection();
+		/// services.AddSingleton(new WebView2Settings { AreDefaultScriptDialogsEnabled = false });   // optional, must come first
 		/// services.AddWin32BlazorWebViewAot();
 		/// #if DEBUG
 		/// services.AddBlazorWebViewDeveloperTools();
 		/// #endif
 		/// </code>
 		/// </example>
+		/// <remarks>
+		/// Every registration here uses <c>TryAdd</c>, so anything you register yourself before this call wins — that is how you configure
+		/// <see cref="WebView2Settings"/>. The returned builder adds one more option: sharing a single WebView2 environment across windows.
+		/// </remarks>
 		public static IWin32BlazorWebViewAotBuilder AddWin32BlazorWebViewAot(this IServiceCollection services)
 		{
 			ArgumentNullException.ThrowIfNull(services);

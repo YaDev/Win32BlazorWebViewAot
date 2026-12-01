@@ -1,6 +1,6 @@
 // External drag & drop for a composition-hosted WebView: registers the host as the OLE drop target and forwards to
 // ICoreWebView2CompositionController3.DragEnter/DragOver/DragLeave/Drop, using source-generated COM marshalling.
-// Why the host has to do this at all: "Input and drop under composition hosting" in doc/DESIGN.md.
+// Why the host has to do this at all: "Input and drop under composition hosting" in docs/DESIGN.md.
 
 using System.Runtime.InteropServices.Marshalling;
 
@@ -33,12 +33,13 @@ namespace Win32BlazorWebViewAot
 		{
 			if (_controllerAccessor() is not { } controller)
 			{
+				pdwEffect = DROPEFFECT.DROPEFFECT_NONE;
 				return S_OK;
 			}
 
 			var effect = (uint)pdwEffect;
 			var result = controller.DragEnter(pDataObj, (uint)grfKeyState, ToClient(pt), ref effect, throwOnError: false);
-			pdwEffect = (DROPEFFECT)effect;
+			pdwEffect = RefuseOnFailure(result, effect);
 
 			return result;
 		}
@@ -47,12 +48,13 @@ namespace Win32BlazorWebViewAot
 		{
 			if (_controllerAccessor() is not { } controller)
 			{
+				pdwEffect = DROPEFFECT.DROPEFFECT_NONE;
 				return S_OK;
 			}
 
 			var effect = (uint)pdwEffect;
 			var result = controller.DragOver((uint)grfKeyState, ToClient(pt), ref effect, throwOnError: false);
-			pdwEffect = (DROPEFFECT)effect;
+			pdwEffect = RefuseOnFailure(result, effect);
 
 			return result;
 		}
@@ -80,13 +82,20 @@ namespace Win32BlazorWebViewAot
 
 			var effect = (uint)pdwEffect;
 			var result = controller.Drop(pDataObj, (uint)grfKeyState, ToClient(pt), ref effect, throwOnError: false);
-			pdwEffect = (DROPEFFECT)effect;
+			pdwEffect = RefuseOnFailure(result, effect);
 
 			return result;
 		}
 
 		// HRESULT is a struct, so the success value cannot be a const; DirectN exposes no S_OK field of its own.
 		private static readonly HRESULT S_OK = 0u;
+
+		/// <summary>
+		/// What to tell the drag source about an effect. A browser that refused or could not answer has not accepted anything,
+		/// so the offered effect must not stand — it is what draws a copy cursor over a window that will reject the drop.
+		/// </summary>
+		private static DROPEFFECT RefuseOnFailure(HRESULT result, uint effect) =>
+			result.IsError ? DROPEFFECT.DROPEFFECT_NONE : (DROPEFFECT)effect;
 
 		// OLE reports the drag position on the screen; the page lays out in its own client area.
 		private POINT ToClient(POINTL screenPoint)

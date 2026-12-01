@@ -12,7 +12,7 @@ namespace Win32BlazorWebViewAot
 	/// This is our type; the WinRT class it wraps is <c>global::Windows.UI.Composition.CompositionTarget</c>, which is
 	/// why that one appears fully qualified below.
 	/// </remarks>
-	public sealed class CompositionTarget : IDisposable
+	internal sealed class CompositionTarget : IDisposable
 	{
 		private readonly CompositorController _controller;
 		private readonly TypedEventHandler<CompositorController, object> _commitNeeded;
@@ -37,7 +37,8 @@ namespace Win32BlazorWebViewAot
 			// CompositorController is a Windows.UI.Composition.Core type and refuses to activate (E_ACCESSDENIED with
 			// "the caller must initialize DispatcherQueue on this thread") unless the thread hosts a Windows.System
 			// DispatcherQueue. A plain Win32 message loop is not one, so we create it here — DQTYPE_THREAD_CURRENT ties
-			// it to this thread and it dies with the thread, which matches the window owning the loop. One controller per UI thread, created once.
+			// it to this thread and it dies with the thread, which matches the window owning the loop. One controller per UI thread,
+			// created once and never shut down — the note beside the field below explains what shutting it down costs.
 			EnsureDispatcherQueue();
 
 			_controller = new CompositorController();
@@ -71,6 +72,20 @@ namespace Win32BlazorWebViewAot
 			var controller = _dispatcherQueue ??= new WindowsDispatcherQueueController();
 			controller.EnsureOnCurrentThread();
 		}
+
+		/// <summary>Whether this thread hosts the dispatcher queue this library created. Internal so the lifetime harness can pin
+		/// the contract that closing a window leaves it in place.</summary>
+		internal static bool HoldsDispatcherQueueOnCurrentThread => _dispatcherQueue is not null;
+
+		// Why nothing releases that queue, measured rather than assumed: asking it to shut down while this thread keeps
+		// pumping messages crashes the process. CoreMessaging finishes a dispatcher shutdown asynchronously — after the queue drains
+		// it delivers DispatcherQueue::CompleteShutdown as a deferred call from its own window procedure — and DirectN's
+		// WindowsDispatcherQueueController.Shutdown() returns from GetResults() then releases our only reference to the controller.
+		// The deferred completion then runs against freed memory: an access violation reading null+0x48 inside CoreMessaging,
+		// unreachable to any catch block, which surfaces as the OS dialog "Exception Processing Message 0xc0000005". Keeping one
+		// extra COM reference across the shutdown made every scenario pass again, which pins the release as the fault rather than
+		// the shutdown. Releasing that reference safely needs the async completion to be observed, so it belongs with completing
+		// the thread's message queue (ISSUE.md D6), not with closing a window. See ISSUE.md D5 for the captured stacks.
 
 		/// <summary>The compositor that creates visuals for this tree.</summary>
 		public Compositor Compositor => _controller.Compositor;

@@ -1,8 +1,10 @@
 @inject AppWindow Window
 
+@* No dblclick handler here on purpose: the mousedown below hands the pointer to the native move loop, so a DOM
+   click pair never completes. Win32Window.BeginDrag re-detects the double-click from Win32 facts and maximizes or
+   restores itself — exactly what a native caption does. *@
 <div class="titlebar"
-     @onmousedown="Window.BeginDrag"
-     @ondblclick="Window.ToggleMaximize">
+     @onmousedown="Window.BeginDrag">
 	<span class="title">Win32BlazorWebViewAot Sample</span>
 	<div class="caption-buttons" @onmousedown:stopPropagation="true">
 		<button class="caption" aria-label="Minimize" @onclick="Window.Minimize">&#x1F5D5;</button>

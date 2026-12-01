@@ -1,6 +1,6 @@
 // A window that owns a BlazorWebView and drives it from its own messages. Close is deferred: the view is disposed on the
 // message queue first, and the HWND is destroyed only afterwards.
-// Why the deferral is required: "Lifetime" in doc/DESIGN.md.
+// Why the deferral is required: "Lifetime" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot
 {
@@ -8,10 +8,10 @@ namespace Win32BlazorWebViewAot
 	/// A Win32 window with the normal Windows title bar, whose client area is a Blazor application.
 	/// </summary>
 	/// <remarks>
+	/// <para>
 	/// To give the page the whole window instead — no OS caption, so the HTML draws its own bar — use
 	/// <see cref="BorderlessBlazorWebViewWindow"/>.
-	/// </remarks>
-	/// <remarks>
+	/// </para>
 	/// <example>
 	/// <code>
 	/// using var window = new BlazorWebViewWindow("My App")
@@ -19,16 +19,12 @@ namespace Win32BlazorWebViewAot
 	///     Services = services,
 	///     HostPage = "wwwroot/index.html",
 	/// };
-	/// window.RootComponents.Add&lt;App&gt;("#app");
-	/// window.Show();
-	///
-	/// // Startup awaits WebView2 creation, and those COM callbacks are delivered by this thread's message loop. Start it
-	/// // here and let Run() pump: awaiting before the loop exists never resumes.
-	/// var startup = window.StartAsync();
-	/// var exitCode = window.Run();
-	///
-	/// // Run() returns once the window is gone; a failed startup shows up on that task, not as an exception here.
-	/// return startup.IsFaulted ? 1 : exitCode;
+/// window.RootComponents.Add&lt;App&gt;("#app");
+/// window.Show();
+///
+/// // Run() starts the page at its first pass through the message loop — every await in startup is delivered by that
+/// // pump — and then returns once the last window on this thread is gone.
+/// return window.Run();
 	/// </code>
 	/// </example>
 	/// <para>
@@ -61,17 +57,10 @@ namespace Win32BlazorWebViewAot
 			: base(title, style, extendedStyle, rect)
 		{
 			View = new BlazorWebView(this);
-			View.BlazorWebViewInitialized += HandleInitialized;
 		}
 
 		/// <summary>The view this window hosts.</summary>
 		public BlazorWebView View { get; }
-
-		/// <summary>
-		/// The view this window hosts, under the name keeps for compatibility with existing consumers
-		/// (<c>window.BlazorWebView.HostPage = ...</c>). Same object as <see cref="View"/>.
-		/// </summary>
-		public BlazorWebView BlazorWebView => View;
 
 		/// <inheritdoc cref="BlazorWebView.Services"/>
 		public IServiceProvider? Services
@@ -141,8 +130,31 @@ namespace Win32BlazorWebViewAot
 			remove => View.BlazorWebViewInitialized -= value;
 		}
 
-		/// <summary>Starts Blazor in this window. See <see cref="BlazorWebView.StartAsync"/>.</summary>
-		public Task StartAsync(CancellationToken cancellationToken = default) => View.StartAsync(cancellationToken);
+		/// <summary>
+		/// Whether this window starts its own page when the message loop first runs, so that showing the window and calling
+		/// <see cref="Win32Window.Run"/> is all an application has to do. Default <see langword="true"/>. Set it to
+		/// <see langword="false"/> to choose the moment yourself — after a splash screen closes, or after the user signs in — and call
+		/// <see cref="StartWebViewAsync"/> then. Calling that method yourself always wins: an already running start is never restarted.
+		/// </summary>
+		public bool AutoStartWebView { get; set; } = true;
+
+		/// <summary>Starts the web view in this window: creates the browser, mounts the root components, and issues the first
+		/// navigation. See <see cref="BlazorWebView.StartWebViewAsync"/>.</summary>
+		public Task StartWebViewAsync(CancellationToken cancellationToken = default) => View.StartWebViewAsync(cancellationToken);
+
+		/// <inheritdoc />
+		protected override void OnConstructed()
+		{
+			base.OnConstructed();
+
+			// Runs on the first pump after construction, which is the earliest point where a start can make progress: its awaits come
+			// back through this thread's queue. A window created while another one already pumps gets here too, so no window waits for
+			// a loop that started before it existed.
+			if (AutoStartWebView)
+			{
+				View.AutoStart();
+			}
+		}
 
 		/// <inheritdoc />
 		protected override void OnActivated(bool isActive)
@@ -169,9 +181,11 @@ namespace Win32BlazorWebViewAot
 			{
 				await View.DisposeAsync().ConfigureAwait(true);
 			}
-			catch (Exception)
+			catch (Exception exception)
 			{
-				// A window that fails to close cleanly still has to close; the exception is not what the user is waiting on.
+				// A window that fails to close cleanly still has to close — the caller is waiting on teardown, not on this
+				// exception — but failing quietly is how a leaked browser becomes invisible. Reported, then swallowed.
+				View.ReportTeardownFailure(exception);
 			}
 			finally
 			{
@@ -181,26 +195,15 @@ namespace Win32BlazorWebViewAot
 			}
 		}
 
-		private void HandleInitialized(object? sender, BlazorWebViewInitializedEventArgs eventArgs)
-		{
-			// The composition visual is stretched by the window; nothing to place, but the window has to be told the
-			// browser exists so a later minimize can hide it.
-			View.IsVisible = IsVisible;
-		}
-
 		/// <inheritdoc />
 		protected override void Dispose(bool disposing)
 		{
 			if (disposing)
 			{
-				View.BlazorWebViewInitialized -= HandleInitialized;
-
 				// Disposal of the view is normally done by CloseCoreAsync. Reaching here without it means the owner threw
-				// the window away synchronously: release the browser, but do not await on a message loop that may be gone.
-				if (!View.IsDisposed)
-				{
-					_ = View.DisposeAsync().AsTask();
-				}
+				// the window away synchronously: start releasing the browser, but neither await on a message loop that may be
+				// gone nor drop what that release failed with. Base.Dispose also guarantees this runs on the window's own thread.
+				View.DisposeUnawaited();
 			}
 
 			base.Dispose(disposing);

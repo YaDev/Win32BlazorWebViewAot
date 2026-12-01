@@ -2,7 +2,7 @@
 // A thread-affine work queue for a Win32 UI thread: posted work is drained by a message-only window, and one queue serves
 // every window on that thread. One window class per process — like WindowProcedure — because managed thread IDs are
 // recycled and a class named after one would collide with a dead queue's registration.
-// Why one per thread and how shutdown behaves: "Threading" in doc/DESIGN.md.
+// Why one per thread and how shutdown behaves: "Threading" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot
 {
@@ -24,13 +24,15 @@ namespace Win32BlazorWebViewAot
 		private static readonly Lock s_gate = new();
 		private static readonly Dictionary<nint, Win32MessageQueue> s_instances = new();
 
-		// Rooted: Windows calls through this pointer for as long as any queue window of the class exists.
-		private static WNDPROC? s_wndProc;
 		private static ushort s_classAtom;
 
-		private readonly ConcurrentQueue<Action> _work = new();
+		private readonly ConcurrentQueue<WorkItem> _work = new();
 		private nint _handle;
 		private volatile bool _complete;
+
+		// Queue thread only: true while a drain is running, so an entry caused by a sent message arriving during the input
+		// pass below does not start a second drain inside the first.
+		private bool _draining;
 
 		/// <summary>Creates and starts a queue for the current thread.</summary>
 		/// <exception cref="InvalidOperationException">The current thread is not STA, or already owns a queue.</exception>
@@ -92,7 +94,7 @@ namespace Win32BlazorWebViewAot
 
 		/// <summary>Registers the shared queue window class once per process.</summary>
 		/// <exception cref="InvalidOperationException">The class could not be registered.</exception>
-		private static void EnsureClassRegistered()
+		private static unsafe void EnsureClassRegistered()
 		{
 			lock (s_gate)
 			{
@@ -101,12 +103,13 @@ namespace Win32BlazorWebViewAot
 					return;
 				}
 
-				s_wndProc = new WNDPROC(WndProc);
 				var className = NativeText.From(ClassName);
 				var windowClass = new WNDCLASSW
 				{
 					style = 0,
-					lpfnWndProc = Marshal.GetFunctionPointerForDelegate(s_wndProc),
+					// A static unmanaged entry point, not a delegate: nothing managed has to stay alive for the pointer to stay
+					// valid, which is what makes one class for every queue safe across queue lifetimes.
+					lpfnWndProc = (nint)(delegate* unmanaged[Stdcall]<HWND, uint, WPARAM, LPARAM, LRESULT>)&WndProc,
 					hInstance = (HINSTANCE)(nint)Native.GetModuleHandleW(default),
 					lpszClassName = className.Value,
 				};
@@ -164,13 +167,18 @@ namespace Win32BlazorWebViewAot
 				return false;
 			}
 
-			// Capture so the caller's ExecutionContext (culture, Activity, logical call context) survives the hop.
+			// Capture so the caller's ExecutionContext (culture, Activity, logical call context) survives the hop. The item
+			// carries a veto flag because a refused post cannot remove it again: ConcurrentQueue has no arbitrary removal.
 			var context = ExecutionContext.Capture();
-			_work.Enqueue(() => Execute(callback, context));
+			var item = new WorkItem(() => Execute(callback, context));
+			_work.Enqueue(item);
 
 			if (!_complete && !Native.PostMessageW(new HWND { Value = _handle }, QueueMessage, default, default))
 			{
-				// The window is gone; drain nothing and report the drop instead of losing the work silently.
+				// Windows refused the message (the receiving thread's post quota is finite) or the window is gone. Cancel the
+				// item so no later drain runs work whose caller was just told it would never run; a drain already past this
+				// entry cannot be recalled, which is as far as any queue can promise.
+				item.Cancelled = true;
 				return false;
 			}
 
@@ -273,6 +281,8 @@ namespace Win32BlazorWebViewAot
 			ExecutionContext.Run(context, static state => ((Action)state!)(), callback);
 		}
 
+		// Stdcall because Windows is the caller and user32 says so: Winapi on x86 means stdcall, and this library ships win-x86.
+		[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 		private static LRESULT WndProc(HWND hwnd, uint message, WPARAM wParam, LPARAM lParam)
 		{
 			Win32MessageQueue? queue;
@@ -288,20 +298,41 @@ namespace Win32BlazorWebViewAot
 				return Native.DefWindowProcW(hwnd, message, wParam, lParam);
 			}
 
+			// A reentrant entry — a message reaching this procedure while a drain is already running on the thread, which the
+			// input pass below makes possible — must not start a second drain: that would run callbacks twice over. It asks
+			// for another turn instead of being answered and forgotten, so work whose wake-up arrived here still runs.
+			if (queue._draining)
+			{
+				_ = Native.PostMessageW(hwnd, QueueMessage, default, default);
+				return 0;
+			}
+
+			queue._draining = true;
 			try
 			{
-				// Drain everything that is ready. A callback that posts more work gets the next turn through the pump, so a
-				// badly behaved component cannot starve input messages.
-				while (queue._work.TryDequeue(out var action))
+				// Drain only what was ready on entry, so a component that re-posts itself waits for the next message instead
+				// of extending this one forever. That bound alone is not enough to keep input alive: Windows serves posted
+				// messages ahead of input ones, so a queue whose own wake-ups never stop arriving holds cursor and keyboard
+				// events behind them for as long as it runs. Handing the queued input its turn between items is what makes
+				// the promise real.
+				var budget = queue._work.Count;
+				while (budget-- > 0 && queue._work.TryDequeue(out var item))
 				{
+					if (item.Cancelled)
+					{
+						continue; // Its post was refused and its caller already saw the failure.
+					}
+
 					try
 					{
-						action();
+						item.Invoke();
 					}
 					catch (Exception exception)
 					{
 						queue.Report(exception);
 					}
+
+					DispatchPendingInput();
 				}
 			}
 			catch (Exception exception)
@@ -311,8 +342,53 @@ namespace Win32BlazorWebViewAot
 				// same boundary an application's own handler failure gets.
 				Win32Window.ReportHandlerFailure(exception);
 			}
+			finally
+			{
+				queue._draining = false;
+			}
 
 			return 0;
+		}
+
+		// WM_KEYFIRST .. WM_MOUSELAST: the queued input range — key down/up and char, mouse move, buttons and wheel.
+		private const uint WmKeyFirst = 0x0100;
+		private const uint WmMouseLast = 0x0209;
+
+		/// <summary>
+		/// Dispatches the input messages already queued for this thread. Called between work items, because a posted message —
+		/// including this queue's own wake-up — outranks input in the Windows queue: without this pass a component that keeps
+		/// reposting itself would hold cursor and keyboard events waiting until it stopped.
+		/// </summary>
+		private static void DispatchPendingInput()
+		{
+			// Look before taking, and stop at anything that is not input. A pending WM_QUIT is handed back even by a filtered
+			// PeekMessageW — user32 answers the request to quit ahead of any range — so removing messages here can swallow it,
+			// and a quit that is removed is gone for good: Win32Window.Run would then pump forever waiting for the message that
+			// was supposed to end it, which is what happened to an app that closed or disposed its window from posted work.
+			// Removing by exact id below keeps this pass inside the input range whatever else is queued.
+			while (Native.PeekMessageW(out var message, HWND.Null, WmKeyFirst, WmMouseLast, PEEK_MESSAGE_REMOVE_TYPE.PM_NOREMOVE).Value != 0)
+			{
+				if (message.message < WmKeyFirst || message.message > WmMouseLast)
+				{
+					return; // The pump above owns this one.
+				}
+
+				if (Native.PeekMessageW(out _, HWND.Null, message.message, message.message, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE).Value == 0)
+				{
+					return; // Nothing was taken, so dispatching what was only peeked would repeat it or spin here.
+				}
+
+				_ = Native.TranslateMessage(in message);
+				_ = Native.DispatchMessageW(in message);
+			}
+		}
+
+		/// <summary>One unit of posted work, with a flag that can still veto it after its post was refused.</summary>
+		private sealed class WorkItem(Action invoke)
+		{
+			public volatile bool Cancelled;
+
+			public void Invoke() => invoke();
 		}
 
 		private void Report(Exception exception)

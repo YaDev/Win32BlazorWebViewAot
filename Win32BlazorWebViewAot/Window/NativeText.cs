@@ -1,5 +1,5 @@
 // UTF-16 buffers this assembly allocates and frees itself: NativeMemory allocation, matching Free, never PWSTR.Dispose.
-// The rule is load-bearing — see "Native text buffers" in doc/DESIGN.md.
+// The rule is load-bearing — see "Native text buffers" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot
 {
