@@ -1,6 +1,5 @@
 // External drag & drop for a composition-hosted WebView: registers the host as the OLE drop target and forwards to
 // ICoreWebView2CompositionController3.DragEnter/DragOver/DragLeave/Drop, using source-generated COM marshalling.
-// Why the host has to do this at all: "Input and drop under composition hosting" in docs/DESIGN.md.
 
 using System.Runtime.InteropServices.Marshalling;
 

@@ -4,7 +4,6 @@
 // A failure here belongs to whoever asked for the work: it faults their task and stops. Reporting is reserved for failures that
 // have no awaiter — the work this library deliberately drops, and anything run through the queue's posted callbacks — because
 // reporting something the caller already caught turns a handled bug into an unhandled report.
-// The rules it upholds and why: "Threading" in docs/DESIGN.md.
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;

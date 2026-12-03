@@ -1,6 +1,5 @@
 // A window that owns a BlazorWebView and drives it from its own messages. Close is deferred: the view is disposed on the
 // message queue first, and the HWND is destroyed only afterwards.
-// Why the deferral is required: "Lifetime" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot;
 

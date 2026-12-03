@@ -1,6 +1,6 @@
 // The Blazor half of a composition-hosted window: the transport between Microsoft's WebViewManager and the browser —
 // outgoing PostWebMessageAsString, incoming WebMessageReceived, and answers served without an HTTP server.
-// It borrows the browser from CompositionWebViewHost and never disposes it; see "Layers" in docs/DESIGN.md.
+// It borrows the browser from CompositionWebViewHost and never disposes it.
 
 using System.Reflection;
 using Microsoft.AspNetCore.Components.Web;

@@ -927,7 +927,7 @@ internal static partial class Program
 	/// A borderless window needs a WinRT dispatcher queue on its thread, and that queue deliberately outlives the windows that asked for
 	/// it. Releasing it with the last window crashes: CoreMessaging completes a dispatcher shutdown asynchronously, from its own window
 	/// procedure, so the deferred completion runs against a controller we already let go — an access violation inside native code that no
-	/// catch block can reach (ISSUE.md D5 carries the captured stacks). Pinning "it survives" is what keeps a future leak fix from
+	/// catch block can reach. Pinning "it survives" is what keeps a future leak fix from
 	/// rediscovering that. The second half confirms the next window renders on the queue this thread still holds.
 	/// </summary>
 	private static void DispatcherQueueOutlivesItsWindows(IServiceProvider services, int delay)
@@ -950,7 +950,7 @@ internal static partial class Program
 					"Closing the last composition tree released the thread's dispatcher queue. CoreMessaging finishes a dispatcher " +
 					"shutdown asynchronously and delivers DispatcherQueue::CompleteShutdown from its own window procedure, so releasing " +
 					"the controller while this thread keeps pumping lets that completion run against freed memory: an access violation " +
-					"inside CoreMessaging that no catch block can reach. See ISSUE.md D5.");
+					"inside CoreMessaging that no catch block can reach.");
 			}
 
 			s_notes.Add("queue still held after the first window closed: True");

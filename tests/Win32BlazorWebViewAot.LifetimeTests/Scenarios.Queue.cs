@@ -857,7 +857,7 @@ internal static partial class Program
 	}
 
 	/// <summary>
-	/// DESIGN.md promises that work queued after shutdown faults with <see cref="Win32DispatcherException"/> rather than hanging
+	/// Work queued after shutdown faults with <see cref="Win32DispatcherException"/> rather than hanging
 	/// against a window that no longer pumps. The pump ends when <c>Run()</c> returns, so that is the moment the thread's queue has
 	/// to be completed — until it was, nothing ever completed a queue in production and this post simply never ran.
 	/// </summary>

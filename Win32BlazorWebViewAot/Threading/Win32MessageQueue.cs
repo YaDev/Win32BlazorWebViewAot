@@ -2,7 +2,6 @@
 // A thread-affine work queue for a Win32 UI thread: posted work is drained by a message-only window, and one queue serves
 // every window on that thread. One window class per process — like WindowProcedure — because managed thread IDs are
 // recycled and a class named after one would collide with a dead queue's registration.
-// Why one per thread and how shutdown behaves: "Threading" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot;
 

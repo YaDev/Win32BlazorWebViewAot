@@ -1,6 +1,5 @@
 // The WebView2 half of a window: an ICoreWebView2CompositionController wired into the visual tree, plus the input and
 // cursor plumbing only composition hosting needs. Knows nothing about Blazor.
-// Why it stays separate from WebView2AotBlazorManager: "Layers" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot;
 

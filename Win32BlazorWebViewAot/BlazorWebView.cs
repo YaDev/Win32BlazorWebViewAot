@@ -1,6 +1,5 @@
 // The public entry point of the library: a Razor-component view hosted in a Win32 window's composition tree. Owns the
 // dispatcher, the composition host and the WebView manager, and disposes them in that order.
-// Why that order: "Lifetime" in docs/DESIGN.md.
 
 using System.Collections.Specialized;
 using System.Reflection;

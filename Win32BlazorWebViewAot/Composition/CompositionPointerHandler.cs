@@ -1,7 +1,6 @@
 // Touch and pen input for a composition-hosted WebView: map the message to an event kind, build the POINTER_INFO for the
 // pointer id, hand it over. The caller is told whether the browser took it, because a message the browser did not take has to
 // reach DefWindowProcW — that is what promotes a contact to legacy mouse messages. Swallowing it instead leaves touch dead.
-// Why it is shaped this way: "Input and drop under composition hosting" in docs/DESIGN.md.
 
 namespace Win32BlazorWebViewAot;
 
