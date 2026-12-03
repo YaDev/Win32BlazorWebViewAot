@@ -1,176 +1,175 @@
 using DirectN.Extensions.Com;
 
-namespace Win32BlazorWebViewAot
+namespace Win32BlazorWebViewAot;
+
+/// <summary>
+/// The browser chrome a desktop application usually wants off, applied to each view before its first navigation.
+/// </summary>
+/// <remarks>
+/// The instance registered in dependency injection is the application-wide template: every view starts from it and applies a copy,
+/// so nothing one window does reaches another. To change one window's values, edit
+/// <see cref="BlazorWebViewInitializingEventArgs.Settings"/> from the
+/// <see cref="BlazorWebView.BlazorWebViewInitializing"/> event — it already holds that view's own copy.
+/// </remarks>
+public sealed class WebView2Settings
 {
 	/// <summary>
-	/// The browser chrome a desktop application usually wants off, applied to each view before its first navigation.
+	/// Whether the browser's developer tools are reachable (F12, context menu). Off unless something turns them on: nothing here
+	/// consults the build configuration, so a Release build is not special — it is <see cref="BlazorWebViewServiceCollectionExtensions.AddBlazorWebViewDeveloperTools"/>
+	/// that enables them, which the samples call under <c>#if DEBUG</c>.
+	/// </summary>
+	public bool AreDevToolsEnabled { get; set; }
+
+	/// <summary>The browser's own right-click menu. Off: a desktop app draws its own.</summary>
+	public bool AreDefaultContextMenusEnabled { get; set; }
+
+	/// <summary>The URL preview in the status bar. Off.</summary>
+	public bool IsStatusBarEnabled { get; set; }
+
+	/// <summary>
+	/// Whether browser accelerator keys work — Ctrl+R/F5 reload, Ctrl+F find, Ctrl+P print, and F12 itself.
+	/// Off by default so an app owns its keyboard and never looks like a browser page; text-editing shortcuts
+	/// (Ctrl+C/V/X/A/Z) are unaffected. A debug session unlocks them through
+	/// <see cref="BlazorWebViewServiceCollectionExtensions.AddBlazorWebViewDeveloperTools"/>, because F12 is one of
+	/// these keys and a developer cannot open the console without it.
+	/// </summary>
+	public bool AreBrowserAcceleratorKeysEnabled { get; set; }
+
+	/// <summary>The browser's own error page for failed navigations.</summary>
+	public bool IsBuiltInErrorPageEnabled { get; set; } = true;
+
+	/// <summary>Zoom level, 1.0 being 100%.</summary>
+	public double ZoomFactor { get; set; } = 1.0;
+
+	/// <summary>
+	/// Whether the browser may offer to save a password typed into the page. Off: a desktop application has no account
+	/// landscape for it to be useful in, and a prompt asking to store credentials inside an app window is both confusing and a
+	/// place where secrets end up in the browser profile rather than wherever the application keeps them.
+	/// </summary>
+	public bool IsPasswordAutosaveEnabled { get; set; }
+
+	/// <summary>
+	/// Whether form values may be autofilled from the browser profile. Off for the same reason as passwords, and because an
+	/// application's own fields are not the addresses and phone numbers that profile was built to remember.
+	/// </summary>
+	public bool IsGeneralAutofillEnabled { get; set; }
+
+	/// <summary>
+	/// Whether swipe gestures navigate back and forward. Off: this is a single-page application, so a two-finger swipe has no
+	/// history worth walking and the gesture belongs to the app's own content.
+	/// </summary>
+	public bool IsSwipeNavigationEnabled { get; set; }
+
+	/// <summary>
+	/// Whether keyboard zoom (Ctrl with <c>+</c>, <c>-</c> or <c>0</c>) works. Off, in line with owning the keyboard; user zoom is
+	/// not affected by this and stays whatever <see cref="ZoomFactor"/> says.
+	/// </summary>
+	public bool IsZoomControlEnabled { get; set; }
+
+	/// <summary>
+	/// Whether a pinch gesture zooms the page. Off: pinching should scroll or manipulate content, not resize the whole UI behind
+	/// the application's back — a layout that reflows under a stray pinch is unreadable and the application cannot prevent it.
+	/// </summary>
+	public bool IsPinchZoomEnabled { get; set; }
+
+	/// <summary>
+	/// Whether the page may raise the browser's own <c>alert</c>, <c>confirm</c> and <c>prompt</c>. On, unlike everything else here:
+	/// these are how JavaScript reports a problem, and switching them off silently swallows whatever a library on the page wanted
+	/// to say. An application that draws its own dialogs can turn this off.
+	/// </summary>
+	public bool AreDefaultScriptDialogsEnabled { get; set; } = true;
+
+	/// <summary>
+	/// URI schemes the host may hand to the operating system when a navigation or a new-window request leaves the app.
+	/// Defaults to http, https and mailto. Everything else is refused with a warning and never reaches the shell:
+	/// shell-executing an arbitrary page-supplied URI (<c>file:</c>, <c>search-ms:</c>, any registered custom protocol)
+	/// is an attack surface, not a feature.
+	/// </summary>
+	public IList<string> ExternalLaunchSchemes { get; } = ["http", "https", "mailto"];
+
+	/// <summary>
+	/// Returns a separate instance carrying the same values, including its own copy of
+	/// <see cref="ExternalLaunchSchemes"/>.
 	/// </summary>
 	/// <remarks>
-	/// The instance registered in dependency injection is the application-wide template: every view starts from it and applies a copy,
-	/// so nothing one window does reaches another. To change one window's values, edit
-	/// <see cref="BlazorWebViewInitializingEventArgs.Settings"/> from the
-	/// <see cref="BlazorWebView.BlazorWebViewInitializing"/> event — it already holds that view's own copy.
+	/// A view applies settings through this rather than writing to the instance DI handed out: that instance is shared by every
+	/// window in the process, so a per-window change used to leak into all of them — and one window could not differ from another
+	/// at all. The registered instance stays what it is: the application's template.
 	/// </remarks>
-	public sealed class WebView2Settings
+	internal WebView2Settings Copy()
 	{
-		/// <summary>
-		/// Whether the browser's developer tools are reachable (F12, context menu). Off unless something turns them on: nothing here
-		/// consults the build configuration, so a Release build is not special — it is <see cref="BlazorWebViewServiceCollectionExtensions.AddBlazorWebViewDeveloperTools"/>
-		/// that enables them, which the samples call under <c>#if DEBUG</c>.
-		/// </summary>
-		public bool AreDevToolsEnabled { get; set; }
-
-		/// <summary>The browser's own right-click menu. Off: a desktop app draws its own.</summary>
-		public bool AreDefaultContextMenusEnabled { get; set; }
-
-		/// <summary>The URL preview in the status bar. Off.</summary>
-		public bool IsStatusBarEnabled { get; set; }
-
-		/// <summary>
-		/// Whether browser accelerator keys work — Ctrl+R/F5 reload, Ctrl+F find, Ctrl+P print, and F12 itself.
-		/// Off by default so an app owns its keyboard and never looks like a browser page; text-editing shortcuts
-		/// (Ctrl+C/V/X/A/Z) are unaffected. A debug session unlocks them through
-		/// <see cref="BlazorWebViewServiceCollectionExtensions.AddBlazorWebViewDeveloperTools"/>, because F12 is one of
-		/// these keys and a developer cannot open the console without it.
-		/// </summary>
-		public bool AreBrowserAcceleratorKeysEnabled { get; set; }
-
-		/// <summary>The browser's own error page for failed navigations.</summary>
-		public bool IsBuiltInErrorPageEnabled { get; set; } = true;
-
-		/// <summary>Zoom level, 1.0 being 100%.</summary>
-		public double ZoomFactor { get; set; } = 1.0;
-
-		/// <summary>
-		/// Whether the browser may offer to save a password typed into the page. Off: a desktop application has no account
-		/// landscape for it to be useful in, and a prompt asking to store credentials inside an app window is both confusing and a
-		/// place where secrets end up in the browser profile rather than wherever the application keeps them.
-		/// </summary>
-		public bool IsPasswordAutosaveEnabled { get; set; }
-
-		/// <summary>
-		/// Whether form values may be autofilled from the browser profile. Off for the same reason as passwords, and because an
-		/// application's own fields are not the addresses and phone numbers that profile was built to remember.
-		/// </summary>
-		public bool IsGeneralAutofillEnabled { get; set; }
-
-		/// <summary>
-		/// Whether swipe gestures navigate back and forward. Off: this is a single-page application, so a two-finger swipe has no
-		/// history worth walking and the gesture belongs to the app's own content.
-		/// </summary>
-		public bool IsSwipeNavigationEnabled { get; set; }
-
-		/// <summary>
-		/// Whether keyboard zoom (Ctrl with <c>+</c>, <c>-</c> or <c>0</c>) works. Off, in line with owning the keyboard; user zoom is
-		/// not affected by this and stays whatever <see cref="ZoomFactor"/> says.
-		/// </summary>
-		public bool IsZoomControlEnabled { get; set; }
-
-		/// <summary>
-		/// Whether a pinch gesture zooms the page. Off: pinching should scroll or manipulate content, not resize the whole UI behind
-		/// the application's back — a layout that reflows under a stray pinch is unreadable and the application cannot prevent it.
-		/// </summary>
-		public bool IsPinchZoomEnabled { get; set; }
-
-		/// <summary>
-		/// Whether the page may raise the browser's own <c>alert</c>, <c>confirm</c> and <c>prompt</c>. On, unlike everything else here:
-		/// these are how JavaScript reports a problem, and switching them off silently swallows whatever a library on the page wanted
-		/// to say. An application that draws its own dialogs can turn this off.
-		/// </summary>
-		public bool AreDefaultScriptDialogsEnabled { get; set; } = true;
-
-		/// <summary>
-		/// URI schemes the host may hand to the operating system when a navigation or a new-window request leaves the app.
-		/// Defaults to http, https and mailto. Everything else is refused with a warning and never reaches the shell:
-		/// shell-executing an arbitrary page-supplied URI (<c>file:</c>, <c>search-ms:</c>, any registered custom protocol)
-		/// is an attack surface, not a feature.
-		/// </summary>
-		public IList<string> ExternalLaunchSchemes { get; } = ["http", "https", "mailto"];
-
-		/// <summary>
-		/// Returns a separate instance carrying the same values, including its own copy of
-		/// <see cref="ExternalLaunchSchemes"/>.
-		/// </summary>
-		/// <remarks>
-		/// A view applies settings through this rather than writing to the instance DI handed out: that instance is shared by every
-		/// window in the process, so a per-window change used to leak into all of them — and one window could not differ from another
-		/// at all. The registered instance stays what it is: the application's template.
-		/// </remarks>
-		internal WebView2Settings Copy()
+		var copy = new WebView2Settings
 		{
-			var copy = new WebView2Settings
-			{
-				AreDevToolsEnabled = AreDevToolsEnabled,
-				AreDefaultContextMenusEnabled = AreDefaultContextMenusEnabled,
-				IsStatusBarEnabled = IsStatusBarEnabled,
-				AreBrowserAcceleratorKeysEnabled = AreBrowserAcceleratorKeysEnabled,
-				IsBuiltInErrorPageEnabled = IsBuiltInErrorPageEnabled,
-				ZoomFactor = ZoomFactor,
-				IsPasswordAutosaveEnabled = IsPasswordAutosaveEnabled,
-				IsGeneralAutofillEnabled = IsGeneralAutofillEnabled,
-				IsSwipeNavigationEnabled = IsSwipeNavigationEnabled,
-				IsZoomControlEnabled = IsZoomControlEnabled,
-				IsPinchZoomEnabled = IsPinchZoomEnabled,
-				AreDefaultScriptDialogsEnabled = AreDefaultScriptDialogsEnabled,
-			};
+			AreDevToolsEnabled = AreDevToolsEnabled,
+			AreDefaultContextMenusEnabled = AreDefaultContextMenusEnabled,
+			IsStatusBarEnabled = IsStatusBarEnabled,
+			AreBrowserAcceleratorKeysEnabled = AreBrowserAcceleratorKeysEnabled,
+			IsBuiltInErrorPageEnabled = IsBuiltInErrorPageEnabled,
+			ZoomFactor = ZoomFactor,
+			IsPasswordAutosaveEnabled = IsPasswordAutosaveEnabled,
+			IsGeneralAutofillEnabled = IsGeneralAutofillEnabled,
+			IsSwipeNavigationEnabled = IsSwipeNavigationEnabled,
+			IsZoomControlEnabled = IsZoomControlEnabled,
+			IsPinchZoomEnabled = IsPinchZoomEnabled,
+			AreDefaultScriptDialogsEnabled = AreDefaultScriptDialogsEnabled,
+		};
 
-			// The scheme list is the one mutable member, so it is the one that has to be rebuilt: a view adding a scheme must not
-			// edit what every other window will launch externally.
-			copy.ExternalLaunchSchemes.Clear();
-			foreach (var scheme in ExternalLaunchSchemes)
-			{
-				copy.ExternalLaunchSchemes.Add(scheme);
-			}
-
-			return copy;
+		// The scheme list is the one mutable member, so it is the one that has to be rebuilt: a view adding a scheme must not
+		// edit what every other window will launch externally.
+		copy.ExternalLaunchSchemes.Clear();
+		foreach (var scheme in ExternalLaunchSchemes)
+		{
+			copy.ExternalLaunchSchemes.Add(scheme);
 		}
 
-		/// <summary>
-		/// Returns the settings one view will apply: a copy of this template, with developer tools unlocked if asked.
-		/// </summary>
-		/// <remarks>
-		/// Unlocking means two flags, not one — F12 is itself a browser accelerator key, so a console that can be opened but a page
-		/// that cannot reload would be half a debug session. Both land on the copy: writing them into the shared instance is what made
-		/// developer tools stick for the whole process once any view turned them on.
-		/// </remarks>
-		internal WebView2Settings WithDeveloperTools(bool enabled)
+		return copy;
+	}
+
+	/// <summary>
+	/// Returns the settings one view will apply: a copy of this template, with developer tools unlocked if asked.
+	/// </summary>
+	/// <remarks>
+	/// Unlocking means two flags, not one — F12 is itself a browser accelerator key, so a console that can be opened but a page
+	/// that cannot reload would be half a debug session. Both land on the copy: writing them into the shared instance is what made
+	/// developer tools stick for the whole process once any view turned them on.
+	/// </remarks>
+	internal WebView2Settings WithDeveloperTools(bool enabled)
+	{
+		var view = Copy();
+
+		if (enabled)
 		{
-			var view = Copy();
-
-			if (enabled)
-			{
-				view.AreDevToolsEnabled = true;
-				view.AreBrowserAcceleratorKeysEnabled = true;
-			}
-
-			return view;
+			view.AreDevToolsEnabled = true;
+			view.AreBrowserAcceleratorKeysEnabled = true;
 		}
 
-		internal void Apply(IComObject<ICoreWebView2Controller> controller, IComObject<ICoreWebView2> webView)
-		{
-			using var settings = webView.Settings ?? throw new InvalidOperationException("WebView2 returned no settings.");
+		return view;
+	}
 
-			settings.AreDevToolsEnabled = AreDevToolsEnabled;
-			settings.AreDefaultContextMenusEnabled = AreDefaultContextMenusEnabled;
-			settings.IsStatusBarEnabled = IsStatusBarEnabled;
-			settings.AreBrowserAcceleratorKeysEnabled = AreBrowserAcceleratorKeysEnabled;
-			settings.IsBuiltInErrorPageEnabled = IsBuiltInErrorPageEnabled;
-			settings.AreDefaultScriptDialogsEnabled = AreDefaultScriptDialogsEnabled;
+	internal void Apply(IComObject<ICoreWebView2Controller> controller, IComObject<ICoreWebView2> webView)
+	{
+		using var settings = webView.Settings ?? throw new InvalidOperationException("WebView2 returned no settings.");
 
-			// Zoom is off in both shapes: keyboard zoom lives on the base settings, pinch zoom on a later interface. The wrappers
-			// leave an older runtime alone rather than failing, so an app running against one simply keeps that runtime's behaviour.
-			settings.IsZoomControlEnabled = IsZoomControlEnabled;
-			settings.IsPinchZoomEnabled = IsPinchZoomEnabled;
+		settings.AreDevToolsEnabled = AreDevToolsEnabled;
+		settings.AreDefaultContextMenusEnabled = AreDefaultContextMenusEnabled;
+		settings.IsStatusBarEnabled = IsStatusBarEnabled;
+		settings.AreBrowserAcceleratorKeysEnabled = AreBrowserAcceleratorKeysEnabled;
+		settings.IsBuiltInErrorPageEnabled = IsBuiltInErrorPageEnabled;
+		settings.AreDefaultScriptDialogsEnabled = AreDefaultScriptDialogsEnabled;
 
-			settings.IsPasswordAutosaveEnabled = IsPasswordAutosaveEnabled;
-			settings.IsGeneralAutofillEnabled = IsGeneralAutofillEnabled;
-			settings.IsSwipeNavigationEnabled = IsSwipeNavigationEnabled;
+		// Zoom is off in both shapes: keyboard zoom lives on the base settings, pinch zoom on a later interface. The wrappers
+		// leave an older runtime alone rather than failing, so an app running against one simply keeps that runtime's behaviour.
+		settings.IsZoomControlEnabled = IsZoomControlEnabled;
+		settings.IsPinchZoomEnabled = IsPinchZoomEnabled;
 
-			// Host objects are a bridge into application code: they stay off unless an app registers one explicitly.
-			// (ExternalLaunchSchemes is not a WebView2 setting; the navigation handler enforces it before any shell call.)
-			settings.AreHostObjectsAllowed = false;
+		settings.IsPasswordAutosaveEnabled = IsPasswordAutosaveEnabled;
+		settings.IsGeneralAutofillEnabled = IsGeneralAutofillEnabled;
+		settings.IsSwipeNavigationEnabled = IsSwipeNavigationEnabled;
 
-			controller.ZoomFactor = ZoomFactor;
-		}
+		// Host objects are a bridge into application code: they stay off unless an app registers one explicitly.
+		// (ExternalLaunchSchemes is not a WebView2 setting; the navigation handler enforces it before any shell call.)
+		settings.AreHostObjectsAllowed = false;
+
+		controller.ZoomFactor = ZoomFactor;
 	}
 }

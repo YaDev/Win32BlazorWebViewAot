@@ -141,9 +141,31 @@ internal static partial class Program
 
 		WaitFor(() => UnmountProbe.Disposed >= 1, TimeSpan.FromSeconds(30), "Clear() to unmount the mounted probe");
 
-		// The view must still tear down cleanly with every component gone mid-life.
+		// Two changes with no settle between them: both diffs describe the same mounted set, so they must run one after the other.
+		// Interleaved, they act on each other's snapshot — the instance being removed can be skipped, or a component the renderer
+		// never received can be handed to it for removal. The end state is what the collection says: one probe mounted.
+		window.View.RootComponents.Add<UnmountProbe>("#extra");
+		WaitFor(() => UnmountProbe.Mounted >= 2, TimeSpan.FromSeconds(30), "the second probe to mount");
+
+		window.View.RootComponents.Clear();
+		window.View.RootComponents.Add<UnmountProbe>("#extra");
+
+		WaitFor(
+			() => UnmountProbe.Mounted >= 3 && UnmountProbe.Disposed >= 2,
+			TimeSpan.FromSeconds(30),
+			"the rapid pair to leave one probe mounted and the earlier one unmounted");
+
+		Pump.For(TimeSpan.FromMilliseconds(500));
+		if (UnmountProbe.Disposed != 2)
+		{
+			throw new InvalidOperationException(
+				$"Two changes in a row disposed probes {UnmountProbe.Disposed} times; expected the one instance to go once.");
+		}
+
+		// The view must still tear down cleanly, and what is mounted at that moment has to be tracked well enough to be unmounted.
 		window.Close();
 		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close after clearing components");
+		WaitFor(() => UnmountProbe.Disposed >= 3, TimeSpan.FromSeconds(30), "the probe left mounted to dispose with the view");
 	}
 
 	/// <summary>The origin the library serves an app from — <c>https://0.0.0.1/</c>, see <c>HostAddressHelper</c>.</summary>
@@ -165,7 +187,9 @@ internal static partial class Program
 	{
 		// (a) The default strategy. Only same-host http(s) stays in; foreign hosts and every other scheme leave.
 		AssertDefaultStrategy(new Uri("https://0.0.0.1/index.html"), UrlLoadingStrategy.OpenInWebView);
-		AssertDefaultStrategy(new Uri("http://0.0.0.1/page"), UrlLoadingStrategy.OpenInWebView);
+		// Scheme is part of the origin, and only https on this address is served here: an http request to the same address is
+		// outside the filter this library registers, so it belongs with the network rather than inside this window.
+		AssertDefaultStrategy(new Uri("http://0.0.0.1/page"), UrlLoadingStrategy.OpenExternally);
 		// A relative URI resolves against the app's own page, so it is internal too — a policy that only compares hosts
 		// would cancel it and break in-app links.
 		AssertDefaultStrategy(new Uri("/relative/page", UriKind.Relative), UrlLoadingStrategy.OpenInWebView);
@@ -799,6 +823,101 @@ internal static partial class Program
 		}
 	}
 
+	/// <summary>
+	/// Regression: a start whose token was cancelled while it waited for a shared environment kept waiting, because the token was read at
+	/// one point only. Stopping must return promptly, leave nothing of the attempt attached, and leave the creation running so a later view
+	/// shares it. The scenario controls when the environment exists, so the wait is what is under test rather than WebView2 timing.
+	/// </summary>
+	private static void StopWaitingForASharedEnvironment(int delay)
+	{
+		var environmentsCreated = 0;
+		var handover = new TaskCompletionSource<DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2Environment>>(
+			TaskCreationOptions.RunContinuationsAsynchronously);
+
+		var services = new ServiceCollection();
+		services.AddLogging(builder => builder.SetMinimumLevel(LogLevel.Error));
+		services.AddWin32BlazorWebViewAot().UseSharedCoreWebView2Environment((_, _) =>
+		{
+			Interlocked.Increment(ref environmentsCreated);
+			return new ValueTask<DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2Environment>>(handover.Task);
+		});
+
+		using var provider = services.BuildServiceProvider();
+
+		var stoppingView = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests") { QuitOnDestroy = false };
+		var otherView = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests") { QuitOnDestroy = false };
+
+		try
+		{
+			Configure(stoppingView.View, provider, delay);
+			stoppingView.Show();
+
+			using var cancellation = new CancellationTokenSource();
+			var starting = stoppingView.View.StartWebViewAsync(cancellation.Token);
+			Pump.For(TimeSpan.FromMilliseconds(500));
+
+			if (Volatile.Read(ref environmentsCreated) != 1)
+			{
+				throw new InvalidOperationException($"The start never reached the shared creation ({environmentsCreated} calls).");
+			}
+
+			cancellation.Cancel();
+			WaitFor(() => starting.IsCompleted, TimeSpan.FromSeconds(15), "the stopped start to settle");
+
+			if (!starting.IsCanceled)
+			{
+				throw new InvalidOperationException($"Cancelling did not stop the wait for the shared environment: {OutcomeOf(starting)}.");
+			}
+
+			if (stoppingView.View.Controller is not null)
+			{
+				throw new InvalidOperationException("The stopped attempt left a browser controller attached to its window.");
+			}
+
+			// Created only now: the WebView2 loader is loaded by a start attempt, and calling into it before that fails with
+			// DllNotFoundException. What matters above is a caller ending its wait, not how long creation takes.
+			var environmentCreation = WebView2.Functions.CreateCoreWebView2EnvironmentWithOptionsAsync(null, null, null)!;
+			WaitFor(() => environmentCreation.IsCompleted, TimeSpan.FromSeconds(60), "the environment to be created");
+
+			if (environmentCreation.Result is not { } environment)
+			{
+				throw new InvalidOperationException("WebView2 returned no environment to hand over.");
+			}
+
+			handover.SetResult(environment);
+
+			var retry = stoppingView.View.StartWebViewAsync();
+			WaitFor(() => retry.IsCompleted, TimeSpan.FromSeconds(90), "the start after the stopped wait to settle");
+			if (!retry.IsCompletedSuccessfully || stoppingView.View.Controller is null)
+			{
+				throw new InvalidOperationException(
+					$"A view whose start stopped at the shared creation cannot start again: {OutcomeOf(retry)}.");
+			}
+
+			// The creation ran on through that wait, so the second view takes the same environment instead of starting a second one.
+			Configure(otherView.View, provider, delay);
+			otherView.Show();
+
+			var otherStart = otherView.View.StartWebViewAsync();
+			WaitFor(() => otherStart.IsCompleted, TimeSpan.FromSeconds(90), "the view that kept waiting to start");
+			if (!otherStart.IsCompletedSuccessfully || otherView.View.Controller is null)
+			{
+				throw new InvalidOperationException($"The view that kept waiting never got the environment: {OutcomeOf(otherStart)}.");
+			}
+
+			if (Volatile.Read(ref environmentsCreated) != 1)
+			{
+				throw new InvalidOperationException($"Expected one shared environment, created {environmentsCreated}.");
+			}
+		}
+		finally
+		{
+			stoppingView.Close();
+			otherView.Close();
+			WaitFor(() => stoppingView.IsDisposed && otherView.IsDisposed, TimeSpan.FromSeconds(60), "both windows to close");
+		}
+	}
+
 	// The origin the app is served from, and a host nobody can resolve (RFC 6761 reserves .invalid), used by
 	// ForeignRequestsStayOutOfOurHandler to tell the two halves of that scenario apart.
 	private const string AppOriginHost = "0.0.0.1";
@@ -1160,7 +1279,8 @@ internal static partial class Program
 				}
 			}
 
-			// The other half of the same fact: an unobserved faulted task is what crashes a shipped app, and it surfaces at collection.
+			// The other half of the same fact: this failure was claimed by a subscriber, so nothing about it belongs on a detached
+			// path — one reaching the collector below would mean a second copy was promoted as well.
 			GC.Collect();
 			GC.WaitForPendingFinalizers();
 			Pump.For(TimeSpan.FromMilliseconds(250));

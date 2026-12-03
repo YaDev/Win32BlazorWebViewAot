@@ -1,5 +1,13 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Win32BlazorWebViewAot;
 using WebView2.Utilities;
 using HWND = DirectN.HWND;
@@ -259,4 +267,253 @@ internal static partial class Program
 			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
 		}
 	}
+
+	/// <summary>
+	/// A request carrying <c>Range</c> gets 206 and the bytes it named. Media elements seek with one range at a time, and a response
+	/// without the matching status gives them the whole file where a slice was expected. The page issues the request through
+	/// <c>fetch</c>, because only the browser sends one this library answers.
+	/// </summary>
+	private static void RangedRequestGetsPartialContent(IServiceProvider services, int delay)
+	{
+		// Text of a known length, so a slice is compared as text rather than as a byte count alone.
+		var body = new string(Enumerable.Range(0, 1000).Select(i => (char)('a' + (i % 26))).ToArray());
+		var path = WriteServedAsset("range-probe.txt", Encoding.UTF8.GetBytes(body));
+
+		var window = OpenWindow(services, delay);
+		try
+		{
+			var webView = RequireWebView();
+
+			// The control first: an ordinary request has to keep answering 200 with the whole file and all of its length.
+			var full = FetchProbe(webView, "range-probe.txt", rangeHeader: null);
+			if (full != "200|-|bytes|1000")
+			{
+				throw new InvalidOperationException(
+				$"An un-ranged request answered '{full}' instead of status 200, no Content-Range, Accept-Ranges: bytes and 1000 bytes.");
+			}
+
+			var slice = FetchProbe(webView, "range-probe.txt", "bytes=10-19");
+			if (slice != "206|bytes 10-19/1000|bytes|10")
+			{
+				throw new InvalidOperationException(
+				$"A request for bytes=10-19 answered '{slice}' instead of status 206, Content-Range 'bytes 10-19/1000' and 10 bytes.");
+			}
+
+			// The slice has to be the right ten characters, not merely ten of something.
+			var text = FetchProbe(webView, "range-probe.txt", "bytes=10-19", includeBody: true);
+			if (!text.EndsWith("|" + body[10..20], StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException($"The ranged answer ended with '{text}' instead of the bytes 10 through 19.");
+			}
+
+			// Past the end is an answer of its own: no body, and the real length stated.
+			var beyond = FetchProbe(webView, "range-probe.txt", "bytes=4000-5000");
+			if (beyond != "416|*/1000|bytes|0")
+			{
+				throw new InvalidOperationException($"A range past the end answered '{beyond}' instead of 416 with Content-Range '*/1000'.");
+			}
+
+			// A header this library does not parse falls back to the whole file under its original status.
+			var multi = FetchProbe(webView, "range-probe.txt", "bytes=0-9,20-29");
+			if (multi != "200|-|bytes|1000")
+			{
+				throw new InvalidOperationException($"A multi-range request answered '{multi}' instead of the whole file as 200.");
+			}
+
+			s_notes.Add("ranged requests: 200 full, 206 slice with Content-Range, 416 past the end, multi-range served whole");
+		}
+		finally
+		{
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+			TryDelete(path);
+		}
+	}
+
+	/// <summary>
+	/// A large asset must not hold this thread. The copy into memory used to run inside the request callback, so input and paint waited
+	/// for it; above the library's threshold the answer goes through a deferral with the copy on a pool thread.
+	/// The observable is a WM_TIMER count taken between the two log lines one response spans: receiving the request and writing the
+	/// answer. A callback that copies inline never returns to the loop in between, so no tick can be counted there; a deferred answer
+	/// leaves the loop free for the length of the copy.
+	/// </summary>
+	private static void LargeAssetServedWithoutStallingThePump(IServiceProvider services, int delay)
+	{
+		const string AssetName = "large-probe.bin";
+
+		// Well above the library's threshold, and long enough to read that a ten-millisecond timer gets at least one turn inside the
+		// copy on a fast machine — the assertion below counts turns, so a shorter copy would make it flaky rather than false.
+		const int AssetBytes = 32 << 20;
+		const int Requests = 3;
+
+		var path = WriteServedAsset(AssetName, new byte[AssetBytes]);
+
+		// The two log lines are Trace level, so this scenario needs its own provider at that level: the shared one filters them out.
+		var spans = new ConcurrentQueue<(string Phase, long Ticks)>();
+		var viewServices = new ServiceCollection();
+		viewServices.AddWin32BlazorWebViewAot();
+		viewServices.AddLogging(builder =>
+		{
+			builder.SetMinimumLevel(LogLevel.Trace);
+			builder.AddProvider(new ServingSpanLogger(spans, AssetName));
+		});
+
+		using var provider = viewServices.BuildServiceProvider();
+		var window = OpenWindow(provider, delay);
+		var counter = CreateMessageCountingWindow();
+		var timerId = (UIntPtr)0xB11B;
+		try
+		{
+			var webView = RequireWebView();
+
+			if (SetTimer(counter, timerId, 10, IntPtr.Zero) == UIntPtr.Zero)
+			{
+				throw new InvalidOperationException($"SetTimer failed: Win32 error {Marshal.GetLastWin32Error()}.");
+			}
+
+			ResetTimerProbe();
+
+			var gaps = new List<string>();
+			for (var i = 0; i < Requests; i++)
+			{
+				// A distinct query string per pass keeps each request out of the browser's cache; the library strips the query before
+				// resolving the file, so every pass lands on this asset.
+				var receivedBefore = spans.Count;
+				_ = Evaluate(webView, $"fetch('{AssetName}?pass={i}', {{ cache: 'no-store' }}).then(r => r.arrayBuffer()).then(b => window['__bulk'] = b.byteLength)", seconds: 60);
+
+				long arrived = -1;
+				WaitFor(() => long.TryParse(Evaluate(webView, "window['__bulk']"), out arrived) && arrived == AssetBytes, TimeSpan.FromSeconds(60), $"pass {i} to deliver the asset");
+
+				var phases = spans.ToArray()[receivedBefore..];
+				var request = Array.FindIndex(phases, p => p.Phase == "request");
+				var answered = Array.FindIndex(phases, request + 1, p => p.Phase == "response");
+				if (request < 0 || answered < 0)
+				{
+					throw new InvalidOperationException(
+						$"Pass {i} produced no pair of 'received' and 'answered' log lines for '{AssetName}', so the span cannot be measured. " +
+						$"Captured: {phases.Length}.");
+				}
+
+				var ticksInside = phases[answered].Ticks - phases[request].Ticks;
+				gaps.Add($"pass {i}: {ticksInside} tick(s) between receiving and answering");
+				if (ticksInside < 1)
+				{
+					throw new InvalidOperationException(
+						$"Pass {i} dispatched no timer message between receiving the request for '{AssetName}' and answering it: " +
+						$"the copy of {AssetBytes >> 20} MB ran on this thread. Above the threshold it belongs on a pool thread, with the " +
+						"answer handed back through a deferral.");
+				}
+
+				// Reset for the next pass so a stray line from an earlier one cannot pair with this one.
+				_ = Evaluate(webView, "window['__bulk'] = 0", seconds: 20);
+			}
+
+			s_notes.Add(
+				$"{AssetBytes >> 20} MB asset served {Requests}×; {string.Join("; ", gaps)}; " +
+				$"longest timer gap in the run {Volatile.Read(ref s_maxTimerGapMs)} ms");
+		}
+		finally
+		{
+			_ = KillTimer(counter, timerId);
+			_ = DestroyWindow(counter);
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+			TryDelete(path);
+		}
+	}
+
+	/// <summary>
+	/// Records the moment one response for <paramref name="assetName"/> was received and the moment its content was written, each with
+	/// how many timer messages this thread had dispatched by then. Only those two lines of one asset are kept.
+	/// </summary>
+	private sealed class ServingSpanLogger(ConcurrentQueue<(string Phase, long Ticks)> sink, string assetName) : ILoggerProvider, ILogger
+	{
+		public ILogger CreateLogger(string categoryName) => this;
+
+		public IDisposable? BeginScope<TState>(TState state)
+			where TState : notnull => null;
+
+		public bool IsEnabled(LogLevel logLevel) => true;
+
+		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+		{
+			var message = formatter(state, exception);
+			if (!message.Contains(assetName, StringComparison.Ordinal))
+			{
+				return;
+			}
+
+			string? phase = message.Contains("Handling web request", StringComparison.Ordinal)
+				? "request"
+				: message.Contains("Sending response content", StringComparison.Ordinal)
+					? "response"
+					: null;
+
+			if (phase is not null)
+			{
+				sink.Enqueue((phase, Volatile.Read(ref s_timerDispatched)));
+			}
+		}
+
+		public void Dispose()
+		{
+		}
+	}
+
+	/// <summary>
+	/// Writes content into the directory the view serves — the folder holding its host page — so a request for it reaches this library's
+	/// handler. Written while the app runs: the file provider reads on each request.
+	/// </summary>
+	private static string WriteServedAsset(string name, byte[] content)
+	{
+		var directory = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+		if (!Directory.Exists(directory))
+		{
+			throw new InvalidOperationException($"The served content root '{directory}' does not exist.");
+		}
+
+		var path = Path.Combine(directory, name);
+		File.WriteAllBytes(path, content);
+		return path;
+	}
+
+	private static DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> RequireWebView() =>
+		s_lastWebView ?? throw new InvalidOperationException("No browser was handed to BlazorWebViewInitialized, so there is no page to run script in.");
+
+	/// <summary>
+	/// Fetches one URL from the live page and reports what came back as <c>status|Content-Range|Accept-Ranges|length[|body]</c>. The
+	/// answer is parked on a window property and read back, because script results settle after this thread has pumped.
+	/// </summary>
+	private static string FetchProbe(
+		DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> webView,
+		string name,
+		string? rangeHeader,
+		bool includeBody = false)
+	{
+		const string Slot = "__win32aot_fetch_probe";
+		var headers = rangeHeader is null ? string.Empty : $", headers: {{ 'Range': '{rangeHeader}' }}";
+		var report = includeBody
+			? "[r.status, r.headers.get('Content-Range') || '-', r.headers.get('Accept-Ranges') || '-', t.length, t].join('|')"
+			: "[r.status, r.headers.get('Content-Range') || '-', r.headers.get('Accept-Ranges') || '-', t.length].join('|')";
+
+		_ = Evaluate(
+			webView,
+			$"window['{Slot}'] = 'PENDING'; fetch('{name}', {{ cache: 'no-store'{headers} }}) "
+			+ $".then(r => r.text().then(t => window['{Slot}'] = {report}), e => window['{Slot}'] = 'REJECT ' + String(e));",
+			seconds: 30);
+
+		string? outcome = null;
+		WaitFor(
+			() => (outcome = Evaluate(webView, $"window['{Slot}']")) is not null && outcome != "PENDING",
+			TimeSpan.FromSeconds(60),
+			$"the page's fetch of '{name}' to settle");
+
+		if (outcome!.StartsWith("REJECT", StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException($"The page could not fetch '{name}': {outcome}");
+		}
+
+		return outcome;
+	}
+
 }

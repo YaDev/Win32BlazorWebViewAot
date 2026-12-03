@@ -105,6 +105,9 @@
     <!-- On-disk folder globbed when the project produces no static web assets. -->
     <Win32BlazorWebViewAotContentRoot Condition="'$(Win32BlazorWebViewAotContentRoot)' == ''">wwwroot</Win32BlazorWebViewAotContentRoot>
 
+    <!-- Absolute form, for the drift warnings below; a Condition cannot nest quoted property functions. -->
+    <_Win32BlazorWebViewAotContentFolder>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(Win32BlazorWebViewAotContentRoot)'))</_Win32BlazorWebViewAotContentFolder>
+
   </PropertyGroup>
 
   <!--
@@ -294,6 +297,50 @@
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
                              Condition="$([System.String]::Copy('%(RelativePath)').Replace('\', '/').StartsWith('$(Win32BlazorWebViewAotEmbeddedBaseFolder)/'))" />
     </ItemGroup>
+  </Target>
+
+  <!--
+    ============================ Drift warnings for the private SDK surface used above ============================
+
+    Embedding depends on items and targets the SDK does not document: SplitResourcesByCulture as the last point where an
+    EmbeddedResource item reaches the compiler, and _IsPublishing as the signal that a publish is running. Either moving is
+    silent — the build stays green and the executable carries no page — so both outcomes are checked here against inputs this
+    package owns: the content folder on disk, and whether any resource carries the embedded prefix.
+
+    Warnings rather than errors: an application that embeds its own content under other logical names must keep building.
+  -->
+  <Target Name="Win32BlazorWebViewAotWarnIfContentDidNotEmbed"
+          AfterTargets="CoreCompile"
+          Condition="'$(Win32BlazorWebViewAotEmbedContent)' == 'true' and Exists('$(_Win32BlazorWebViewAotContentFolder)')">
+
+    <ItemGroup>
+      <_Win32BlazorWebViewAotDiskContent Include="$(_Win32BlazorWebViewAotContentFolder)/**/*" />
+      <_Win32BlazorWebViewAotPrefixedResource Include="@(EmbeddedResource)"
+                                             Condition="$([System.String]::Copy('%(LogicalName)').Replace('\', '/').StartsWith('$(Win32BlazorWebViewAotEmbeddedBaseFolder)/'))" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <!-- _framework/* is supplied separately for JS interop, so it says nothing about the application's own content. -->
+      <_Win32BlazorWebViewAotDiskContent Remove="@(_Win32BlazorWebViewAotDiskContent)"
+                                         Condition="'%(_Win32BlazorWebViewAotDiskContent.RecursiveDir)' == '_framework/'" />
+      <_Win32BlazorWebViewAotPrefixedResource Remove="@(_Win32BlazorWebViewAotPrefixedResource)"
+                                              Condition="$([System.String]::Copy('%(LogicalName)').Contains('_framework/'))" />
+    </ItemGroup>
+
+    <Warning Condition="'@(_Win32BlazorWebViewAotDiskContent)' != '' and '@(_Win32BlazorWebViewAotPrefixedResource)' == ''"
+             Text="Win32BlazorWebViewAot: content is embedded by request yet no resource carries the '$(Win32BlazorWebViewAotEmbeddedBaseFolder)/' prefix, so this executable has no page to serve. The SDK target that hands resources to the compiler (SplitResourcesByCulture) or its place in the build order changed; see Win32BlazorWebViewAot.targets." />
+  </Target>
+
+  <Target Name="Win32BlazorWebViewAotWarnIfPublishLeftContentLoose"
+          AfterTargets="ComputeFilesToPublish"
+          Condition="'$(Win32BlazorWebViewAotEmbedContent)' != 'true' and Exists('$(_Win32BlazorWebViewAotContentFolder)')">
+
+    <ItemGroup>
+      <_Win32BlazorWebViewAotLooseContent Include="$(_Win32BlazorWebViewAotContentFolder)/**/*" />
+    </ItemGroup>
+
+    <Warning Condition="'@(_Win32BlazorWebViewAotLooseContent)' != ''"
+             Text="Win32BlazorWebViewAot: publishing with content left outside the executable, which a single-file publish cannot read — the window opens blank. Embedding defaults on during publish through the SDK's private _IsPublishing property; if that no longer reads true here, set Win32BlazorWebViewAotEmbedContent=true or update this package's targets." />
   </Target>
 
   <!--

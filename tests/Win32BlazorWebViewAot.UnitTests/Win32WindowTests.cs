@@ -117,6 +117,29 @@ public sealed class Win32WindowTests
 			new DirectN.POINT { x = 0, y = 0 },
 			Win32Window.ResolveCenteredOrigin(WorkArea(), WorkArea(), width: 4000, height: 3000));
 
+	// A composition-hosted browser has no child window to receive keys, so it is offered the messages that can carry text or a traversal
+	// command before translation. Offering any other id costs one COM call per message and never returns true.
+	[Theory]
+	[InlineData(0x0100)] // WM_KEYDOWN
+	[InlineData(0x0102)] // WM_CHAR
+	[InlineData(0x0104)] // WM_SYSKEYDOWN — Alt combinations are browser accelerators
+	[InlineData(0x0109)] // WM_UNICHAR
+	[InlineData(0x010D)] // WM_IME_STARTCOMPOSITION
+	[InlineData(0x010E)] // WM_IME_ENDCOMPOSITION
+	[InlineData(0x010F)] // WM_IME_COMPOSITION
+	public void NeedsBrowserAccelerator_TextOrTraversalMessage_IsOffered(uint messageId) =>
+		Assert.True(Win32Window.NeedsBrowserAccelerator(messageId));
+
+	[Theory]
+	[InlineData(0x000F)] // WM_PAINT
+	[InlineData(0x0084)] // WM_NCHITTEST
+	[InlineData(0x0111)] // WM_COMMAND
+	[InlineData(0x0113)] // WM_TIMER
+	[InlineData(0x0200)] // WM_MOUSEMOVE — pointer input reaches the browser through its own forwarding, not this step
+	[InlineData(0x020A)] // WM_MOUSEWHEEL
+	public void NeedsBrowserAccelerator_OtherMessage_IsNotOffered(uint messageId) =>
+		Assert.False(Win32Window.NeedsBrowserAccelerator(messageId));
+
 	private static DirectN.RECT WorkArea(int left = 0, int top = 0, int right = 1920, int bottom = 1080) =>
 		new() { left = left, top = top, right = right, bottom = bottom };
 

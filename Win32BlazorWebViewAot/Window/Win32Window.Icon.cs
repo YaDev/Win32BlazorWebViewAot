@@ -14,19 +14,27 @@ public partial class Win32Window
 	/// WM_SETICON. The system metrics come per-monitor where available: a 48 px icon is right at 100 % scale, but the
 	/// taskbar on a 250 % display wants more pixels than a downscaled bitmap can give it.
 	/// </summary>
+	/// <remarks>
+	/// The handles from a previous install are released only after the new ones are in place. WM_SETICON keeps the pointer it was given
+	/// until something replaces it, so destroying first leaves the caption and the taskbar button reading memory that is already gone.
+	/// </remarks>
 	private void ApplyIcon()
 	{
-		DestroyIconHandles();
+		var (previousBig, previousSmall) = (_hiconBig, _hiconSmall);
+		var previousShared = _iconsShared;
+		_hiconBig = 0;
+		_hiconSmall = 0;
+		_iconsShared = false;
 
 		if (_icon is not { } icon)
 		{
-			if (TryApplyApplicationIcon())
+			if (!TryApplyApplicationIcon())
 			{
-				return;
+				_ = Native.SendMessageW(Handle, WmSetIcon, new WPARAM { Value = IconBig }, new LPARAM());
+				_ = Native.SendMessageW(Handle, WmSetIcon, new WPARAM { Value = IconSmall }, new LPARAM());
 			}
 
-			_ = Native.SendMessageW(Handle, WmSetIcon, new WPARAM { Value = IconBig }, new LPARAM());
-			_ = Native.SendMessageW(Handle, WmSetIcon, new WPARAM { Value = IconSmall }, new LPARAM());
+			ReleaseIconHandles(previousShared, previousBig, previousSmall);
 			return;
 		}
 
@@ -38,6 +46,8 @@ public partial class Win32Window
 
 		_ = Native.SendMessageW(Handle, WmSetIcon, new WPARAM { Value = IconBig }, new LPARAM { Value = _hiconBig });
 		_ = Native.SendMessageW(Handle, WmSetIcon, new WPARAM { Value = IconSmall }, new LPARAM { Value = _hiconSmall });
+
+		ReleaseIconHandles(previousShared, previousBig, previousSmall);
 	}
 
 	/// <summary>
@@ -88,25 +98,31 @@ public partial class Win32Window
 
 	private void DestroyIconHandles()
 	{
-		if (_iconsShared)
+		ReleaseIconHandles(_iconsShared, _hiconBig, _hiconSmall);
+		_hiconBig = 0;
+		_hiconSmall = 0;
+		_iconsShared = false;
+	}
+
+	/// <summary>
+	/// Releases the handles one install left behind. Module-owned ones (<paramref name="shared"/>) are forgotten rather than destroyed:
+	/// the executable's icon group belongs to every window in the process.
+	/// </summary>
+	private static void ReleaseIconHandles(bool shared, nint big, nint small)
+	{
+		if (shared)
 		{
-			// Module-owned handles: forget them, do not destroy them.
-			_hiconBig = 0;
-			_hiconSmall = 0;
-			_iconsShared = false;
 			return;
 		}
 
-		if (_hiconBig != 0)
+		if (big != 0)
 		{
-			_ = Native.DestroyIcon(_hiconBig);
-			_hiconBig = 0;
+			_ = Native.DestroyIcon(big);
 		}
 
-		if (_hiconSmall != 0)
+		if (small != 0)
 		{
-			_ = Native.DestroyIcon(_hiconSmall);
-			_hiconSmall = 0;
+			_ = Native.DestroyIcon(small);
 		}
 	}
 

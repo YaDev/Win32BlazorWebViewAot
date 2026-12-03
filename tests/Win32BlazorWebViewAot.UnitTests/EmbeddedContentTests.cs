@@ -52,12 +52,14 @@ public sealed class EmbeddedContentTests
 	}
 
 	[Fact]
-	// The byte count a content-length header reports, so it had better be the resource's own length.
+	// The value a content-length header is built from. Counting the bytes the read path delivers keeps the expectation independent of
+	// the line endings a checkout happens to write into the fixture file; a fixed number would fail on an autocrlf checkout.
 	public void Create_KnowsTheLengthOfAFile()
 	{
 		var file = Provider().GetFileInfo("index.html");
 
-		Assert.Equal(66, file.Length);
+		Assert.True(file.Length > 0);
+		Assert.Equal(CountDeliveredBytes(file), file.Length);
 	}
 
 	[Fact]
@@ -205,6 +207,20 @@ public sealed class EmbeddedContentTests
 	public void Watch_NeverFires()
 	{
 		Assert.False(Provider().Watch("*").ActiveChangeCallbacks);
+	}
+
+	private static long CountDeliveredBytes(IFileInfo file)
+	{
+		using var stream = file.CreateReadStream();
+		var buffer = new byte[4096];
+		long count = 0;
+
+		for (int read; (read = stream.Read(buffer, 0, buffer.Length)) > 0;)
+		{
+			count += read;
+		}
+
+		return count;
 	}
 
 	private static string Read(IFileInfo file)

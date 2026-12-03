@@ -18,7 +18,7 @@ using SET_WINDOW_POS_FLAGS = DirectN.SET_WINDOW_POS_FLAGS;
 namespace Win32BlazorWebViewAot.LifetimeTests;
 
 /// <summary>
-/// Scenarios 10b, 19, 23, 24, 29 and 30: the Win32MessageQueue - shutdown, recycled thread-id classes, awaited dispatch, dropped posts and pump fairness.
+/// Scenarios 10b, 19, 23, 24, 29, 30 and 69: the Win32MessageQueue - shutdown, recycled thread-id classes, awaited dispatch, dropped posts, pump fairness and wake-up coalescing.
 /// Add new queue/dispatcher scenarios here.
 /// </summary>
 internal static partial class Program
@@ -234,8 +234,8 @@ internal static partial class Program
 		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close after a faulted dispatch");
 
 		// Phase B: nothing is subscribed here at all, so the only thing standing between this failure and the runtime's
-		// unhandled path is the faulted task itself. Promotion is observable the way scenario 17 makes it observable: an
-		// unobserved exception surfacing at collection.
+		// unhandled path is the faulted task itself. Promotion ends a process — scenario 17 measures that in a child — so anything
+		// reaching the collector below was placed on a detached path in addition to being handed back to the caller.
 		var bare = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests") { QuitOnDestroy = false };
 		bare.Show();
 		Pump.For(TimeSpan.FromMilliseconds(150));
@@ -275,31 +275,55 @@ internal static partial class Program
 	/// <summary>
 	/// Regression: a post Windows refused must not leave its work queued. It once did — TryPost returned false and
 	/// faulted the caller's task, yet the delegate stayed in the list, so the next successful drain ran work whose owner
-	/// had already been told it would never run. The scenario floods a queue whose thread is not pumping until a post
-	/// fails (the receiving thread's message quota is finite), then drains and requires exactly the accepted items to run.
+	/// had already received a failure for it.
+	/// The quota is filled by messages addressed to a window of the harness rather than by flooding the queue: one wake-up covers a
+	/// whole batch, so queue posts alone no longer reach the limit. Pumping stays paused while the quota is filled — a wake-up still
+	/// queued means no PostMessageW call happens at all, and dispatching those messages would free the slots under test.
+	/// The last part covers the caller that discards the result: a continuation posted through the synchronization context has no task of
+	/// its own, so only the queue's unhandled path can report a failed post.
 	/// </summary>
 	private static void DroppedPostNeverRuns(IServiceProvider services, int delay)
 	{
 		using var ready = new ManualResetEventSlim(false);
-		using var startDraining = new ManualResetEventSlim(false);
+		using var pumpRequested = new ManualResetEventSlim(false);
+		using var stopAll = new ManualResetEventSlim(false);
 		using var settled = new ManualResetEventSlim(false);
 
 		var ran = 0;
 		var accepted = 0;
+		var refusedRan = false;
+		var continuationRan = false;
 		var dropped = false;
+		var quotaFilledBy = 0;
+		Exception? reported = null;
 		string? threadError = null;
 		Win32MessageQueue? queue = null;
+		IntPtr foreignWindow = IntPtr.Zero;
 
 		var worker = new Thread(() =>
 		{
 			try
 			{
 				queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+
+				// A window of this thread, so messages addressed to it consume the same per-thread quota the queue's wake-up needs.
+				foreignWindow = CreateMessageCountingWindow();
 				ready.Set();
 
-				// Accept nothing until the flood is over: every posted message must still be sitting in the queue.
-				_ = startDraining.Wait(TimeSpan.FromSeconds(60));
-				Pump.For(TimeSpan.FromSeconds(20));
+				// Pumping is switched on and off from the scenario: first running work, then paused while the quota is filled until a post
+				// fails, then resumed so later drains reveal whether a failed item stayed in the list.
+				while (!stopAll.IsSet)
+				{
+					if (pumpRequested.IsSet)
+					{
+						Pump.For(TimeSpan.FromMilliseconds(50));
+					}
+					else
+					{
+						Thread.Sleep(5);
+					}
+				}
+
 				queue.Dispose();
 			}
 			catch (Exception exception)
@@ -322,24 +346,188 @@ internal static partial class Program
 
 		try
 		{
-			// PostMessageW fails once the receiving thread's post quota is exhausted — that failure is the defect path.
-			while (accepted < 60_000)
+			// Work accepted while there was room: these must run, so a failed post afterwards separates quota exhaustion from a drain that
+			// never happened at all. One wake-up covers the whole group.
+			const int acceptedCount = 32;
+			pumpRequested.Set();
+			while (accepted < acceptedCount)
 			{
 				if (!queue!.TryPost(() => _ = Interlocked.Increment(ref ran)))
 				{
-					dropped = true;
-					break;
+					throw new InvalidOperationException($"Post {accepted} was refused before the quota was touched.");
 				}
 
 				accepted++;
 			}
+
+			WaitFor(() => Volatile.Read(ref ran) == accepted, TimeSpan.FromSeconds(30), "the accepted work to run");
+
+			// Pump paused: dispatching anything here would consume a wake-up (leaving none queued, so no PostMessageW would be attempted)
+			// and would free the slots being filled.
+			pumpRequested.Reset();
+			Thread.Sleep(150);
+
+			// Fill the thread's quota with messages outside this library. PostMessageW fails at the limit — that failure is the defect
+			// path, and reaching it through another window keeps it reachable however few wake-ups the queue itself posts.
+			while (quotaFilledBy < 200_000 && PostMessageW(foreignWindow, 0x8000 /* private */, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero)
+			{
+				quotaFilledBy++;
+			}
+
+			dropped = !queue!.TryPost(() => refusedRan = true);
+
+			// A continuation has no task to carry the failure, so the queue's report is the only place it surfaces. Marked handled here:
+			// a report whose Handled flag stays false is promoted and ends the process.
+			queue.UnhandledException += (_, args) =>
+			{
+				reported = args.Exception;
+				args.Handled = true;
+			};
+			queue.SynchronizationContext.Post(_ => continuationRan = true, null);
+
+			// Free the quota and resume pumping: an item whose post failed would be picked up by one of the later drains if it had been
+			// left in the list.
+			pumpRequested.Set();
+			var recovered = false;
+			for (var attempt = 0; attempt < 400 && !recovered; attempt++)
+			{
+				recovered = queue.TryPost(() => _ = Interlocked.Increment(ref ran));
+				if (!recovered)
+				{
+					Thread.Sleep(25);
+				}
+			}
+
+			WaitFor(() => Volatile.Read(ref ran) == accepted + 1, TimeSpan.FromSeconds(30), "work posted after the quota freed to run");
 		}
 		finally
 		{
-			startDraining.Set();
+			stopAll.Set();
 		}
 
-		if (!settled.Wait(TimeSpan.FromSeconds(120)))
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new TimeoutException("Timed out waiting for the queue thread to stop.");
+		}
+
+		worker.Join(TimeSpan.FromSeconds(30));
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The queue thread failed: {threadError}");
+		}
+
+		s_notes.Add($"accepted {accepted}, refused by quota after {quotaFilledBy} foreign messages, reported: {reported?.GetType().Name ?? "nothing"}");
+
+		if (quotaFilledBy == 0)
+		{
+			throw new InvalidOperationException("No message was accepted by the quota — the thread never reached the limit to be refused at.");
+		}
+
+		if (!dropped)
+		{
+			throw new InvalidOperationException(
+				$"A post survived a quota full of {quotaFilledBy} messages: the refusal path went untested, so a refused item could still be left queued.");
+		}
+
+		if (refusedRan || ran != accepted + 1)
+		{
+			throw new InvalidOperationException(
+				$"The queue ran {ran} items ({accepted} accepted, then one after the quota freed): a refused item stayed queued and executed anyway.");
+		}
+
+		if (continuationRan)
+		{
+			throw new InvalidOperationException("A continuation whose post was refused still ran.");
+		}
+
+		if (reported is not Win32DispatcherException)
+		{
+			throw new InvalidOperationException(
+				$"The dropped continuation reported {reported?.GetType().Name ?? "nothing"}; a refusal nobody sees leaves the await that posted it suspended.");
+		}
+	}
+
+	/// <summary>
+	/// One wake-up message covers everything already in the managed list, so posting one per item spent the receiving thread's finite quota
+	/// on signaling — which is how a busy producer reached the failed-post path in scenario 29 — and added one PostMessageW call per queued
+	/// callback. Measured as headroom: after a batch is queued with nothing pumping, the slots still free on that thread give the number of
+	/// messages the batch cost. An earlier version measured with <c>GetQueueStatus</c>, whose count did not track the wake-ups posted here,
+	/// so the quota itself is the measurement.
+	/// </summary>
+	private static void WakeUpsAreCoalesced(IServiceProvider services, int delay)
+	{
+		const int itemCount = 5_000;
+
+		using var ready = new ManualResetEventSlim(false);
+		using var flooded = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		var ran = 0;
+		var headroom = 0;
+		IntPtr foreignWindow = IntPtr.Zero;
+		string? threadError = null;
+		Win32MessageQueue? queue = null;
+
+		var worker = new Thread(() =>
+		{
+			try
+			{
+				queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+				foreignWindow = CreateMessageCountingWindow();
+				ready.Set();
+
+				_ = flooded.Wait(TimeSpan.FromSeconds(120));
+
+				// Nothing pumped yet, so no item of the batch has run. Slots still free on this thread: a batch that posted one wake-up per
+				// item has already used itemCount of them, and the limit is about 10,000.
+				while (headroom < 20_000 && PostMessageW(foreignWindow, 0x8000 /* private */, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero)
+				{
+					headroom++;
+				}
+
+				// Everything measured, so pump until the batch has run rather than for a fixed stretch of time.
+				var draining = Stopwatch.StartNew();
+				while (Volatile.Read(ref ran) < itemCount && draining.Elapsed < TimeSpan.FromSeconds(60))
+				{
+					PumpOnce();
+				}
+
+				queue.Dispose();
+			}
+			catch (Exception exception)
+			{
+				threadError = $"{exception.GetType().Name}: {exception.Message}";
+			}
+			finally
+			{
+				settled.Set();
+			}
+		});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.Start();
+
+		if (!ready.Wait(TimeSpan.FromSeconds(30)))
+		{
+			throw new TimeoutException("Timed out waiting for the queue thread to start.");
+		}
+
+		try
+		{
+			for (var i = 0; i < itemCount; i++)
+			{
+				if (!queue!.TryPost(() => _ = Interlocked.Increment(ref ran)))
+				{
+					throw new InvalidOperationException($"Item {i} of {itemCount} was refused before anything was pumped.");
+				}
+			}
+		}
+		finally
+		{
+			flooded.Set();
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(180)))
 		{
 			throw new TimeoutException("Timed out waiting for the queue thread to drain.");
 		}
@@ -350,17 +538,18 @@ internal static partial class Program
 			throw new InvalidOperationException($"The queue thread failed: {threadError}");
 		}
 
-		if (!dropped)
-		{
-			// No quota pressure on this machine — the drop path stayed unreachable; say so rather than pass silently.
-			s_notes.Add($"post quota not reached after {accepted} posts — drop path untested here");
-			return;
-		}
+		s_notes.Add($"{itemCount} items queued with {headroom} of about 10,000 message slots still free; ran {ran}");
 
-		if (ran != accepted)
+		if (headroom < 9_000)
 		{
 			throw new InvalidOperationException(
-				$"The queue ran {ran} items but only {accepted} posts were accepted: the refused item stayed queued and executed anyway.");
+				$"Only {headroom} of about 10,000 message slots were free after queueing {itemCount} items: each one posted its own wake-up, so a busy producer spends the thread's quota on announcements.");
+		}
+
+		if (ran != itemCount)
+		{
+			throw new InvalidOperationException(
+				$"Only {ran} of {itemCount} queued items ran: coalescing the wake-up dropped work that was already in the list.");
 		}
 	}
 
@@ -368,12 +557,25 @@ internal static partial class Program
 	/// Regression: work that reposts itself must yield the window procedure between batches so input gets its turn. The
 	/// drain once dequeued self-reposted work in the same loop, so a component re-posting on every run kept the thread
 	/// inside one message until it stopped — queued mouse moves over the window went undispatched for the whole chain.
+	/// The second phase covers a different property: which ids that pass may take. A batch queued in one go stays inside a single
+	/// message, so only this pass can dispatch anything while it runs — wheel messages must be taken there, and control messages such as
+	/// <c>WM_TIMER</c> must stay queued for the pump.
 	/// </summary>
 	private static void SelfRepostingWorkYieldsToInput(IServiceProvider services, int delay)
 	{
 		var queue = Win32MessageQueue.GetOrCreateForCurrentThread();
 
 		using var probe = new MoveProbeWindow("Win32BlazorWebViewAot.YieldScenario") { QuitOnDestroy = false };
+
+		// A window of the harness rather than of this library, because its procedure receives every message id dispatched on this thread —
+		// including WM_MOUSEWHEEL and WM_TIMER, for which Win32Window offers no hook. The drain's old range took the timer (0x0113) and
+		// stopped short of the wheel (0x020A), so both counts show which ids this pass may touch.
+		var counter = CreateMessageCountingWindow();
+		if (counter == IntPtr.Zero)
+		{
+			throw new InvalidOperationException($"The counting window could not be created: Win32 error {Marshal.GetLastWin32Error()}.");
+		}
+
 		probe.Show();
 		Pump.For(TimeSpan.FromMilliseconds(200));
 		RaiseAboveForeground(probe.Handle);
@@ -403,7 +605,12 @@ internal static partial class Program
 		const int chainLength = 8;
 		var step = 0;
 		var movesAtChainEnd = -1;
+		// Wheel delivery is not asserted here: with one item in flight the pump returns between batches and dispatches any message it
+		// retrieves, which is why phase two measures that id inside a batch instead.
+		var wheelsAtChainEnd = -1;
+		var timersDuringChain = -1;
 		var done = false;
+		var batchFinished = false; // Read by the marker thread below to bound its posting loop.
 
 		Action chain = null!;
 		chain = () =>
@@ -421,7 +628,11 @@ internal static partial class Program
 			}
 			else
 			{
+				// Read here, before this message ends and the outer pump resumes: anything dispatched after that is no longer evidence of
+				// which ids the drain took.
 				movesAtChainEnd = probe.MoveCount;
+				wheelsAtChainEnd = Volatile.Read(ref s_wheelDispatched);
+				timersDuringChain = Volatile.Read(ref s_timerDispatched);
 				done = true;
 			}
 		};
@@ -431,11 +642,15 @@ internal static partial class Program
 			// Real cursor motion: WM_MOUSEMOVE is queued by the system and only dispatched when the pump comes back.
 			// (A cross-thread SetWindowPos would prove nothing — sent messages run on the calling thread.)
 			var y = pixelY;
-			var deadline = Environment.TickCount64 + 5000;
-			while (!done && Environment.TickCount64 < deadline)
+			var deadline = Environment.TickCount64 + 12000;
+			while ((!done || !batchFinished) && Environment.TickCount64 < deadline)
 			{
 				y = y == pixelY ? pixelY + 2 : pixelY;
 				_ = SetCursorPos(pixelX, y);
+
+				// Posted from another thread, so it sits in this thread's posted-message queue as a recorded wheel notch would: only a pass
+				// that takes 0x020A dispatches it before the chain ends.
+				_ = PostMessageW(counter, 0x020A /* WM_MOUSEWHEEL */, (nint)(120 << 16), IntPtr.Zero);
 				Thread.Sleep(15);
 			}
 		});
@@ -443,14 +658,58 @@ internal static partial class Program
 		marker.IsBackground = true;
 		marker.Start();
 
+		// Started before the batch occupies the thread, so its WM_TIMER is queued while work runs. Windows keeps one pending message per
+		// timer, which is why one call shows whether the id stayed queued instead of being dispatched and removed.
+		_ = SetTimer(counter, new UIntPtr(1), 25, IntPtr.Zero);
+
 		_ = queue.TryPost(chain);
 		Pump.For(TimeSpan.FromSeconds(3));
-		marker.Join(TimeSpan.FromSeconds(6));
+
+		// Phase two: a batch queued in one go. The drain takes its budget on entry, so all of it runs inside the queue's own window
+		// procedure and no further pump turn runs until the last item finished — anything dispatched before that was taken by the input
+		// pass, the only code here that selects message ids.
+		const int batchSize = 120;
+		var batchStep = 0;
+		var wheelsDuringBatch = -1;
+		var timersDuringBatch = -1;
+		var movesDuringBatch = -1;
+		var wheelBaseline = Volatile.Read(ref s_wheelDispatched);
+		var timerBaseline = Volatile.Read(ref s_timerDispatched);
+		probe.MoveCount = 0;
+
+		Action batchItem = null!;
+		batchItem = () =>
+		{
+			batchStep++;
+			Thread.Sleep(5); // Long enough for the marker thread to queue input between two items of one drain.
+			if (batchStep < batchSize)
+			{
+				return;
+			}
+
+			wheelsDuringBatch = Volatile.Read(ref s_wheelDispatched) - wheelBaseline;
+			timersDuringBatch = Volatile.Read(ref s_timerDispatched) - timerBaseline;
+			movesDuringBatch = probe.MoveCount;
+			batchFinished = true;
+		};
+
+		for (var i = 0; i < batchSize; i++)
+		{
+			_ = queue.TryPost(batchItem);
+		}
+
+		Pump.For(TimeSpan.FromSeconds(4));
+
+		marker.Join(TimeSpan.FromSeconds(8));
+		var timersAfterPump = Volatile.Read(ref s_timerDispatched);
+		_ = KillTimer(counter, new UIntPtr(1));
+		_ = DestroyWindow(counter);
 
 		probe.Close();
 		Pump.For(TimeSpan.FromMilliseconds(200));
 
-		s_notes.Add($"moves at chain end: {movesAtChainEnd}, steps: {step}");
+		s_notes.Add(
+			$"chain: moves {movesAtChainEnd}, wheels {wheelsAtChainEnd}, timers {timersDuringChain}; batch: moves {movesDuringBatch}, wheels {wheelsDuringBatch}, timers {timersDuringBatch}; timers after pump {timersAfterPump}");
 
 		if (!done)
 		{
@@ -462,6 +721,41 @@ internal static partial class Program
 			throw new InvalidOperationException(
 				"No queued mouse move was dispatched while the reposting chain ran: the drain loop kept the thread inside one message end to end.");
 		}
+
+		if (timersDuringChain != 0)
+		{
+			throw new InvalidOperationException(
+				$"{timersDuringChain} WM_TIMER messages were dispatched inside the drain: a control message taken here runs its window procedure re-entrantly, and a modal loop started that way blocks every later wake-up.");
+		}
+
+		if (!batchFinished)
+		{
+			throw new InvalidOperationException($"The {batchSize}-item batch never completed — an item of it did not run.");
+		}
+
+		if (movesDuringBatch == 0)
+		{
+			throw new InvalidOperationException(
+				"No queued mouse move was dispatched inside the single message that drained the batch: the input pass took nothing there.");
+		}
+
+		if (wheelsDuringBatch == 0)
+		{
+			throw new InvalidOperationException(
+				"A queued WM_MOUSEWHEEL (0x020A) stayed waiting for a whole batch of posted work: the input pass stops at 0x0209, so wheel messages are served last.");
+		}
+
+		if (timersDuringBatch != 0)
+		{
+			throw new InvalidOperationException(
+				$"{timersDuringBatch} WM_TIMER messages were dispatched inside the batch: a control message taken here runs its window procedure re-entrantly, and a modal loop started that way blocks every later wake-up.");
+		}
+
+		if (timersAfterPump == 0)
+		{
+			throw new InvalidOperationException(
+				"The timer set before the work never arrived after it: leaving WM_TIMER for the pump must keep it queued, not lose it.");
+		}
 	}
 
 	/// <summary>A window that counts dispatched WM_MOUSEMOVEs — proof that the message pump got a turn.</summary>
@@ -470,6 +764,96 @@ internal static partial class Program
 		public int MoveCount;
 
 		protected override void OnMouseMove(uint keyStates, POINT clientPoint) => _ = Interlocked.Increment(ref MoveCount);
+	}
+
+	// Dispatch counts for the harness-owned window below. They are static because Windows calls that procedure with no managed receiver.
+	private static int s_wheelDispatched;
+	private static int s_timerDispatched;
+	private static long s_lastTimerTickMs;
+	private static long s_maxTimerGapMs;
+	private static int s_counterClass;
+
+	/// <summary>
+	/// Starts the timer-latency half of the counting window over again: ticks counted from here, and the first gap measured from now.
+	/// A thread that stays inside one callback shows a gap; a thread that keeps dispatching does not.
+	/// </summary>
+	private static void ResetTimerProbe()
+	{
+		Volatile.Write(ref s_timerDispatched, 0);
+		Volatile.Write(ref s_lastTimerTickMs, Environment.TickCount64);
+		Volatile.Write(ref s_maxTimerGapMs, 0);
+	}
+
+	/// <summary>
+	/// Creates a message-only window whose procedure is written here rather than in the library, so a scenario can count dispatched ids
+	/// the library has no hook for. The caller destroys it.
+	/// </summary>
+	private static IntPtr CreateMessageCountingWindow()
+	{
+		Volatile.Write(ref s_wheelDispatched, 0);
+		Volatile.Write(ref s_timerDispatched, 0);
+
+		var procedure = new DirectN.WNDPROC(static (hwnd, message, wParam, lParam) =>
+		{
+			if (message == 0x020A /* WM_MOUSEWHEEL */)
+			{
+				_ = Interlocked.Increment(ref s_wheelDispatched);
+			}
+			else if (message == 0x0113 /* WM_TIMER */)
+			{
+				_ = Interlocked.Increment(ref s_timerDispatched);
+
+				var now = Environment.TickCount64;
+				var gap = now - Interlocked.Exchange(ref s_lastTimerTickMs, now);
+				if (gap > Volatile.Read(ref s_maxTimerGapMs))
+				{
+					Volatile.Write(ref s_maxTimerGapMs, gap);
+				}
+			}
+
+			return DirectN.Functions.DefWindowProcW(hwnd, message, wParam, lParam);
+		});
+		s_decoyProcedures.Add(procedure); // Rooted for the life of the process, as the decoy procedures above are.
+
+		const string className = "Win32BlazorWebViewAot.MessageCounter";
+		var name = Marshal.StringToHGlobalUni(className);
+		try
+		{
+			if (Interlocked.CompareExchange(ref s_counterClass, 1, 0) == 0)
+			{
+				var windowClass = new DirectN.WNDCLASSW
+				{
+					style = 0,
+					lpfnWndProc = Marshal.GetFunctionPointerForDelegate(procedure),
+					hInstance = (DirectN.HINSTANCE)(nint)DirectN.Functions.GetModuleHandleW(default),
+					lpszClassName = new DirectN.PWSTR(name),
+				};
+
+				if (DirectN.Functions.RegisterClassW(in windowClass) == 0)
+				{
+					throw new InvalidOperationException(
+						$"RegisterClassW for the counting window failed: Win32 error {Marshal.GetLastWin32Error()}.");
+				}
+			}
+
+			return DirectN.Functions.CreateWindowExW(
+				0,
+				new DirectN.PWSTR(name),
+				new DirectN.PWSTR(name),
+				0,
+				0,
+				0,
+				0,
+				0,
+				HWND.MESSAGE,
+				default,
+				(DirectN.HINSTANCE)(nint)DirectN.Functions.GetModuleHandleW(default),
+				IntPtr.Zero).Value;
+		}
+		finally
+		{
+			Marshal.FreeHGlobal(name);
+		}
 	}
 
 	/// <summary>
@@ -568,6 +952,109 @@ internal static partial class Program
 			throw new InvalidOperationException(
 				$"Expected Win32DispatcherException for work posted after the pump ended, got {outcome ?? "no outcome"}.");
 		}
+	}
+
+	/// <summary>
+	/// Regression: work that was accepted but never dequeued kept its caller waiting forever. <c>Dispose</c> completed the queue and
+	/// destroyed its message window while leaving the items still in it untouched, so nothing ever completed their tasks — and a host
+	/// that pumps its own messages, or disposes from another thread, reaches that state without any quit message involved.
+	/// The owning thread never pumps here, which makes "still queued at disposal" exact rather than racy. The awaiter must see
+	/// <see cref="Win32DispatcherException"/> naming the disposal — not the refusal a post made after shutdown gets (scenario 24).
+	/// </summary>
+	private static void WorkQueuedAtDisposalFaults(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var disposeNow = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		Win32MessageQueue? queue = null;
+		var ran = false;
+		Exception? threadError = null;
+
+		var worker = new Thread(() =>
+		{
+			try
+			{
+				queue = new Win32MessageQueue();
+				ready.Set();
+
+				// No pumping at all: the posted wake-up stays unread, so the item is certainly still queued when Dispose runs.
+				_ = disposeNow.Wait(TimeSpan.FromSeconds(60));
+				queue.Dispose();
+			}
+			catch (Exception exception)
+			{
+				threadError = exception;
+			}
+			finally
+			{
+				settled.Set();
+			}
+		});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true; // A failure mid-scenario must not keep the harness alive on a waiting thread.
+		worker.Start();
+
+		if (!ready.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new TimeoutException("Timed out waiting for the queue thread to create its queue.");
+		}
+
+		var pending = queue!.InvokeAsync(() => Volatile.Write(ref ran, true));
+
+		// Accepted work on a live queue must not have settled yet — otherwise the fault below could come from anywhere.
+		Thread.Sleep(250);
+		if (pending.IsCompleted)
+		{
+			throw new InvalidOperationException("The posted work settled before disposal, so nothing was queued at teardown here.");
+		}
+
+		disposeNow.Set();
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new TimeoutException($"Timed out waiting for the queue thread to dispose. {threadError}");
+		}
+
+		worker.Join(TimeSpan.FromSeconds(30));
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The queue thread failed: {threadError.GetType().Name}: {threadError.Message}");
+		}
+
+		// The queue is gone, so nothing will ever run this item; the wait has to end with a fault rather than silence.
+		for (var attempt = 0; attempt < 200 && !pending.IsCompleted; attempt++)
+		{
+			Thread.Sleep(50);
+		}
+
+		if (!pending.IsCompleted)
+		{
+			throw new InvalidOperationException(
+				"Work queued when the queue was disposed never completed: its awaiter is still waiting on a queue that no longer exists.");
+		}
+
+		if (Volatile.Read(ref ran))
+		{
+			throw new InvalidOperationException("Work queued at disposal ran after its queue was destroyed.");
+		}
+
+		var baseException = pending.Exception!.GetBaseException();
+		if (baseException is not Win32DispatcherException)
+		{
+			throw new InvalidOperationException(
+				$"Expected Win32DispatcherException for work queued at disposal, got {baseException.GetType().Name}: {baseException.Message}.");
+		}
+
+		// The distinction that matters: abandoned by disposal, not refused as a post after shutdown (scenario 24's path).
+		if (!baseException.Message.Contains("disposed", StringComparison.OrdinalIgnoreCase))
+		{
+			throw new InvalidOperationException(
+				$"The item faulted with the closed-queue refusal instead of the disposal fault: {baseException.Message}.");
+		}
+
+		s_notes.Add($"queued work abandoned as {baseException.GetType().Name}");
 	}
 
 	/// <summary>

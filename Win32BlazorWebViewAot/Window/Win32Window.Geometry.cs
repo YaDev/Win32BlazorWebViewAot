@@ -5,10 +5,12 @@ namespace Win32BlazorWebViewAot;
 /// </summary>
 public partial class Win32Window
 {
-	private int? _minWidth;
-	private int? _minHeight;
-	private int? _maxWidth;
-	private int? _maxHeight;
+	// The interactive limits are kept as the DIP intent behind the pixels an application wrote down, so a window moved to another
+	// scale keeps the size that was set; WM_GETMINMAXINFO converts them again for the display in use.
+	private double? _minWidthDip;
+	private double? _minHeightDip;
+	private double? _maxWidthDip;
+	private double? _maxHeightDip;
 
 	// SetWindowPos clamps the requested size to the tracking sizes read from WM_GETMINMAXINFO during that same call — measured: a 320×200
 	// request on a window with a 640×400 minimum lands at 640×400. A size set from code is not bounded by the interactive limits, so those
@@ -44,48 +46,56 @@ public partial class Win32Window
 	}
 
 	/// <summary>
-	/// Smallest width reachable by sizing the window at its border, in physical pixels. <see langword="null"/> — the default — keeps
-	/// the built-in floor of 200 device-independent pixels scaled by the display, so a window that sets nothing behaves as before.
+	/// Smallest width reachable by sizing the window at its border, in physical pixels of the display the window is on — a limit set
+	/// once follows the window across a DPI change instead of freezing the pixels of one scale. <see langword="null"/> — the default —
+	/// keeps the built-in floor of 200 device-independent pixels scaled by the display, so a window that sets nothing behaves as before.
 	/// The limit applies to sizing at the border and never to an assignment to <see cref="Width"/>, nor to the constructor's rectangle.
 	/// A value larger than <see cref="MaxWidth"/> is passed through as written; during sizing the smaller of the two then applies.
 	/// </summary>
 	public int? MinWidth
 	{
-		get => _minWidth;
-		set => _minWidth = value;
+		get => WindowDpiHelper.LimitToPixels(_minWidthDip, Dpi);
+		set => _minWidthDip = ToLimitDip(value);
 	}
 
 	/// <summary>
-	/// Smallest height reachable by sizing the window at its border, in physical pixels. <see langword="null"/> — the default — keeps
-	/// the built-in floor of 120 device-independent pixels scaled by the display. As with <see cref="MinWidth"/>, a size set from code is
-	/// not restricted.
+	/// Smallest height reachable by sizing the window at its border, in physical pixels of the display the window is on. As with
+	/// <see cref="MinWidth"/>, <see langword="null"/> keeps the built-in floor of 120 device-independent pixels and a size set from code
+	/// is not restricted.
 	/// </summary>
 	public int? MinHeight
 	{
-		get => _minHeight;
-		set => _minHeight = value;
+		get => WindowDpiHelper.LimitToPixels(_minHeightDip, Dpi);
+		set => _minHeightDip = ToLimitDip(value);
 	}
 
 	/// <summary>
-	/// Largest width reachable by sizing the window at its border, in physical pixels. <see langword="null"/> — the default — leaves the
-	/// axis at the value Windows computes. The limit does not restrict a size set from code, and it does not cap <see cref="Maximize"/>: a
-	/// maximized window still fills the monitor work area.
+	/// Largest width reachable by sizing the window at its border, in physical pixels of the display the window is on.
+	/// <see langword="null"/> — the default — leaves the axis at the value Windows computes. The limit does not restrict a size set from
+	/// code, and it does not cap <see cref="Maximize"/>: a maximized window still fills the monitor work area.
 	/// </summary>
 	public int? MaxWidth
 	{
-		get => _maxWidth;
-		set => _maxWidth = value;
+		get => WindowDpiHelper.LimitToPixels(_maxWidthDip, Dpi);
+		set => _maxWidthDip = ToLimitDip(value);
 	}
 
 	/// <summary>
-	/// Largest height reachable by sizing the window at its border, in physical pixels. <see langword="null"/> — the default — leaves the
-	/// axis to Windows. As with <see cref="MaxWidth"/>, neither a size set from code nor <see cref="Maximize"/> is restricted.
+	/// Largest height reachable by sizing the window at its border, in physical pixels of the display the window is on. As with
+	/// <see cref="MaxWidth"/>, neither a size set from code nor <see cref="Maximize"/> is restricted.
 	/// </summary>
 	public int? MaxHeight
 	{
-		get => _maxHeight;
-		set => _maxHeight = value;
+		get => WindowDpiHelper.LimitToPixels(_maxHeightDip, Dpi);
+		set => _maxHeightDip = ToLimitDip(value);
 	}
+
+	/// <summary>
+	/// The pixels an application wrote down, as the DIP intent behind them at this window's current DPI. A window that has no DPI yet is
+	/// read at 96 — the scale its creation rectangle was drawn against.
+	/// </summary>
+	private double? ToLimitDip(int? pixels) =>
+		pixels is null ? null : WindowDpiHelper.PixelToDip(pixels.Value, Dpi != 0 ? Dpi : WindowDpiHelper.BaseDpi);
 
 	/// <summary>
 	/// Sets both interactive minimum dimensions in one call, in physical pixels — equivalent to assigning <see cref="MinWidth"/> and

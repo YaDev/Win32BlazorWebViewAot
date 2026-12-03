@@ -30,8 +30,8 @@ dotnet_style_qualification_for_field = false:suggestion
 dotnet_style_qualification_for_property = false:suggestion
 dotnet_style_qualification_for_method = false:suggestion
 
-# Namespace declarations are mixed (file-scoped in newer files, block-scoped in older ones), so no style is imposed here.
-# Fixing that is a rename-sized change of its own; until then an editor must not offer to "fix" 70 files at once.
+# Every C# file uses a file-scoped namespace, so the rule keeps new files from drifting back to a block.
+csharp_style_namespace_declarations = file_scoped:suggestion
 
 # MSBuild files: two spaces, and the long Condition="…" attributes stay on one line each — they read as one sentence.
 [*.{csproj,props,targets}]

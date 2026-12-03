@@ -1,0 +1,9 @@
+# Normalize line endings in the index so a checkout does not depend on core.autocrlf.
+* text=auto
+
+# Icons are binary; never run them through text conversion.
+*.ico binary
+
+# Fixture bytes are asserted (an embedded resource's length is reported as a content-length),
+# so these files must stay byte-for-byte as committed, whatever line endings the platform prefers.
+tests/**/testsite/** -text

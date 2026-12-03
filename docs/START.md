@@ -19,7 +19,7 @@ Or add this to the project file:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Win32BlazorWebViewAot" Version="1.1.0" />
+  <PackageReference Include="Win32BlazorWebViewAot" Version="1.1.1" />
 </ItemGroup>
 ```
 

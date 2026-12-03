@@ -2,415 +2,470 @@
 // cursor plumbing only composition hosting needs. Knows nothing about Blazor.
 // Why it stays separate from WebView2AotBlazorManager: "Layers" in docs/DESIGN.md.
 
-namespace Win32BlazorWebViewAot
+namespace Win32BlazorWebViewAot;
+
+/// <summary>
+/// Hosts a WebView2 browser as a visual in a window's composition tree and forwards native input to it.
+/// </summary>
+internal sealed class CompositionWebViewHost : IDisposable
 {
-	/// <summary>
-	/// Hosts a WebView2 browser as a visual in a window's composition tree and forwards native input to it.
-	/// </summary>
-	internal sealed class CompositionWebViewHost : IDisposable
+	private readonly Win32Window _window;
+	private IComObject<ICoreWebView2CompositionController>? _compositionController;
+	private IComObject<ICoreWebView2Controller>? _controller;
+	private IComObject<ICoreWebView2>? _webView;
+	private CompositionControllerEvents? _controllerEvents;
+	private CompositionPointerHandler? _pointerHandler;
+	private IComObject<IOleInPlaceActiveObject>? _inPlaceActiveObject;
+	private CompositionDropTarget? _dropTarget;
+	private bool _isDisposed;
+
+	/// <summary>Creates the composition surface for <paramref name="window"/> and attaches it to its message flow.</summary>
+	public CompositionWebViewHost(Win32Window window)
 	{
-		private readonly Win32Window _window;
-		private IComObject<ICoreWebView2CompositionController>? _compositionController;
-		private IComObject<ICoreWebView2Controller>? _controller;
-		private IComObject<ICoreWebView2>? _webView;
-		private CompositionControllerEvents? _controllerEvents;
-		private CompositionPointerHandler? _pointerHandler;
-		private IComObject<IOleInPlaceActiveObject>? _inPlaceActiveObject;
-		private CompositionDropTarget? _dropTarget;
-		private bool _isDisposed;
+		ArgumentNullException.ThrowIfNull(window);
 
-		/// <summary>Creates the composition surface for <paramref name="window"/> and attaches it to its message flow.</summary>
-		public CompositionWebViewHost(Win32Window window)
+		_window = window;
+
+		// Start from where the window actually stands: a view created before Show() has nothing to render yet.
+		_windowVisible = window.IsVisible;
+		Target = new CompositionTarget(window.Handle);
+
+		try
 		{
-			ArgumentNullException.ThrowIfNull(window);
-
-			_window = window;
-
-			// Start from where the window actually stands: a view created before Show() has nothing to render yet.
-			_windowVisible = window.IsVisible;
-			Target = new CompositionTarget(window.Handle);
 			window.AttachComposition(this);
 			Target.Resize(window.ClientRect);
 
 			// A composition-hosted page can only receive a drop because this host registered for it, so it is on by default.
 			AllowDrop = true;
 		}
-
-		/// <summary>The composition tree this host renders into.</summary>
-		public CompositionTarget Target { get; }
-
-		/// <summary>
-		/// Whether the window accepts drags started outside it. Setting it registers or revokes the OLE drop
-		/// target, so it can be changed at any time; drops that arrive before the browser exists are refused.
-		/// </summary>
-		/// <exception cref="InvalidOperationException">OLE could not be initialized on this thread (it must be STA).</exception>
-		public bool AllowDrop
+		catch
 		{
-			get => _dropTarget is not null;
-			set
-			{
-				ObjectDisposedException.ThrowIf(_isDisposed, this);
-
-				if (value == (_dropTarget is not null))
-				{
-					return;
-				}
-
-				if (value)
-				{
-					OleApartment.AddRef();
-
-					var target = new CompositionDropTarget(_window.Handle, () => _compositionController);
-					var result = Native.RegisterDragDrop(_window.Handle, target);
-
-					// A stale registration — one a previous holder of this HWND never revoked — comes back as
-					// DRAGDROP_E_ALREADYREGISTERED, or as DRAGDROP_E_INVALIDHWND when the window gained its composition visual
-					// after that registration was made and OLE's record for the HWND went stale. Either way OLE keeps routing
-					// drops to whatever it already holds, so taking over means revoking first and registering again; storing
-					// this target while OLE still points elsewhere would leave drops going to a controller nobody can reach.
-					// A genuinely unusable HWND fails the retry too and still throws below.
-					if (result.Value is DragdropAlreadyRegistered or DragdropInvalidHwnd)
-					{
-						_ = Native.RevokeDragDrop(_window.Handle);
-						result = Native.RegisterDragDrop(_window.Handle, target);
-					}
-
-					if (result.IsError)
-					{
-						OleApartment.Release();
-						throw new InvalidOperationException(
-							$"RegisterDragDrop failed with 0x{result.Value:x8}; drag & drop is unavailable on this window.");
-					}
-
-					_dropTarget = target;
-					return;
-				}
-
-				ReleaseDropTarget();
-			}
+			// Nothing disposes an object whose constructor threw, and the window now holds this host as its composition
+			// surface. Releasing here is what keeps the visual and any apartment reference from outliving the attempt.
+			Dispose();
+			throw;
 		}
+	}
 
-		/// <summary>The composition controller, or <see langword="null"/> before the browser is created.</summary>
-		internal IComObject<ICoreWebView2CompositionController>? CompositionController => _compositionController;
+	/// <summary>The composition tree this host renders into.</summary>
+	public CompositionTarget Target { get; }
 
-		/// <summary>
-		/// The same browser as its common base interface, for code that expects an ordinary controller (bounds, focus).
-		/// </summary>
-		internal IComObject<ICoreWebView2Controller>? Controller => _controller;
-
-		/// <summary>The browser instance, or <see langword="null"/> before initialization completes.</summary>
-		internal IComObject<ICoreWebView2>? WebView => _webView;
-
-		/// <summary>
-		/// Creates the composition controller for <paramref name="environment"/>, attaches it to the root visual and
-		/// stretches it across the client area. Must run on the window's UI thread.
-		/// </summary>
-		internal async Task InitializeAsync(IComObject<ICoreWebView2Environment> environment)
+	/// <summary>
+	/// Whether the window accepts drags started outside it. Setting it registers or revokes the OLE drop
+	/// target, so it can be changed at any time; drops that arrive before the browser exists are refused.
+	/// </summary>
+	/// <exception cref="InvalidOperationException">OLE could not be initialized on this thread (it must be STA).</exception>
+	public bool AllowDrop
+	{
+		get => _dropTarget is not null;
+		set
 		{
 			ObjectDisposedException.ThrowIf(_isDisposed, this);
-			ArgumentNullException.ThrowIfNull(environment);
 
-			if (_compositionController is not null)
+			if (value == (_dropTarget is not null))
 			{
-				throw new InvalidOperationException("The composition controller has already been created.");
+				return;
 			}
 
-			var compositionController = await environment.CreateCoreWebView2CompositionControllerAsync(_window.Handle).ConfigureAwait(true)
+			if (value)
+			{
+				OleApartment.AddRef();
+
+				var target = new CompositionDropTarget(_window.Handle, () => _compositionController);
+				var result = Native.RegisterDragDrop(_window.Handle, target);
+
+				// A stale registration — one a previous holder of this HWND never revoked — comes back as
+				// DRAGDROP_E_ALREADYREGISTERED, or as DRAGDROP_E_INVALIDHWND when the window gained its composition visual
+				// after that registration was made and OLE's record for the HWND went stale. Either way OLE keeps routing
+				// drops to whatever it already holds, so taking over means revoking first and registering again; storing
+				// this target while OLE still points elsewhere would leave drops going to a controller nobody can reach.
+				// A genuinely unusable HWND fails the retry too and still throws below.
+				if (result.Value is DragdropAlreadyRegistered or DragdropInvalidHwnd)
+				{
+					_ = Native.RevokeDragDrop(_window.Handle);
+					result = Native.RegisterDragDrop(_window.Handle, target);
+				}
+
+				if (result.IsError)
+				{
+					OleApartment.Release();
+					throw new InvalidOperationException(
+						$"RegisterDragDrop failed with 0x{result.Value:x8}; drag & drop is unavailable on this window.");
+				}
+
+				_dropTarget = target;
+				return;
+			}
+
+			ReleaseDropTarget();
+		}
+	}
+
+	/// <summary>The composition controller, or <see langword="null"/> before the browser is created.</summary>
+	internal IComObject<ICoreWebView2CompositionController>? CompositionController => _compositionController;
+
+	/// <summary>
+	/// The same browser as its common base interface, for code that expects an ordinary controller (bounds, focus).
+	/// </summary>
+	internal IComObject<ICoreWebView2Controller>? Controller => _controller;
+
+	/// <summary>The browser instance, or <see langword="null"/> before initialization completes.</summary>
+	internal IComObject<ICoreWebView2>? WebView => _webView;
+
+	/// <summary>
+	/// Creates the composition controller for <paramref name="environment"/>, attaches it to the root visual and
+	/// stretches it across the client area. Must run on the window's UI thread.
+	/// </summary>
+	/// <remarks>
+	/// Cancelling <paramref name="cancellationToken"/> stops this method between steps, including during controller creation,
+	/// which is the slowest one. A controller that completes after this wait stopped is released by an observer: a DirectNAot
+	/// wrapper gives up its COM reference only in Dispose.
+	/// </remarks>
+	internal async Task InitializeAsync(IComObject<ICoreWebView2Environment> environment, CancellationToken cancellationToken)
+	{
+		ObjectDisposedException.ThrowIf(_isDisposed, this);
+		ArgumentNullException.ThrowIfNull(environment);
+
+		if (_compositionController is not null)
+		{
+			throw new InvalidOperationException("The composition controller has already been created.");
+		}
+
+		// The creation keeps running when its wait is cancelled, so the task is kept here for an observer that releases a late result.
+		var creation = environment.CreateCoreWebView2CompositionControllerAsync(_window.Handle);
+		IComObject<ICoreWebView2CompositionController> compositionController;
+		try
+		{
+			compositionController = await creation.WaitAsync(cancellationToken).ConfigureAwait(true)
 				?? throw new InvalidOperationException(
 					$"WebView2 returned no composition controller. Runtime: {WebView2Functions.GetAvailableCoreWebView2BrowserVersionStringWithOptions(null, null) ?? "not installed"}");
-
-			try
-			{
-				_compositionController = compositionController;
-
-				// A second wrapper over the same browser object: it holds its own reference and is disposed on its own,
-				// which is why this is not double disposal.
-				var baseController = compositionController.As<ICoreWebView2Controller>()!;
-				_controller = baseController;
-				_webView = baseController.CoreWebView2 ?? throw new InvalidOperationException("The WebView2 controller has no browser.");
-
-				_controllerEvents = new CompositionControllerEvents(compositionController);
-				_controllerEvents.CursorChanged += HandleCursorChanged;
-
-				_pointerHandler = new CompositionPointerHandler(compositionController);
-
-				// The browser has no window of its own, so keyboard messages reach it only through this interface.
-				_inPlaceActiveObject = compositionController.As<IOleInPlaceActiveObject>();
-
-				// Attach the visual before navigating: a browser with no render target paints nothing and never recovers.
-				compositionController.RootVisualTarget = Target.RootVisual;
-
-				var clientRect = _window.ClientRect;
-				baseController.Bounds = clientRect;
-
-				// What the browser is shown for is decided by the two owners below, not by this method: a view the app hid
-				// before startup finished must stay hidden, and so must one whose window was hidden while it initialized.
-				ApplyVisibility();
-				Target.Resize(clientRect);
-			}
-			catch
-			{
-				ReleaseBrowser();
-				throw;
-			}
+		}
+		catch
+		{
+			ReleaseLateController(creation);
+			throw;
 		}
 
-		/// <summary>Keeps the visual and the browser bounds in step with the client area.</summary>
-		internal void Resize(RECT clientRect)
+		try
 		{
-			if (_isDisposed)
-			{
-				return;
-			}
+			_compositionController = compositionController;
 
+			cancellationToken.ThrowIfCancellationRequested();
+
+			// A second wrapper over the same browser object: it holds its own reference and is disposed on its own,
+			// which is why this is not double disposal.
+			var baseController = compositionController.As<ICoreWebView2Controller>()!;
+			_controller = baseController;
+			_webView = baseController.CoreWebView2 ?? throw new InvalidOperationException("The WebView2 controller has no browser.");
+
+			_controllerEvents = new CompositionControllerEvents(compositionController);
+			_controllerEvents.CursorChanged += HandleCursorChanged;
+
+			_pointerHandler = new CompositionPointerHandler(compositionController);
+
+			// The browser has no window of its own, so keyboard messages reach it only through this interface.
+			_inPlaceActiveObject = compositionController.As<IOleInPlaceActiveObject>();
+
+			// Attach the visual before navigating: a browser with no render target paints nothing and never recovers.
+			compositionController.RootVisualTarget = Target.RootVisual;
+
+			var clientRect = _window.ClientRect;
+			baseController.Bounds = clientRect;
+
+			// What the browser is shown for is decided by the two owners below, not by this method: a view the app hid
+			// before startup finished must stay hidden, and so must one whose window was hidden while it initialized.
+			ApplyVisibility();
 			Target.Resize(clientRect);
+		}
+		catch
+		{
+			ReleaseBrowser();
+			throw;
+		}
+	}
 
-			if (_controller is { } controller)
-			{
-				// Setting bounds on a browser that was just closed throws the invalid-state HRESULT; layout is advisory.
-				try
-				{
-					controller.Bounds = clientRect;
-				}
-				catch (Exception)
-				{
-					// Ignored: the browser is going away.
-				}
-			}
+	/// <summary>
+	/// Releases a composition controller whose creation completed after this host stopped waiting for it. The wrapper holds its own
+	/// COM reference and DirectNAot releases only in Dispose, so nothing else would let go of a late success.
+	/// </summary>
+	/// <remarks>
+	/// The continuation runs on the current synchronization context when there is one — the controller belongs to the thread that asked
+	/// for it. Without a context WebView2 raises its callback on that same thread, and the release follows inline.
+	/// </remarks>
+	private static void ReleaseLateController(Task<IComObject<ICoreWebView2CompositionController>?> creation)
+	{
+		var scheduler = SynchronizationContext.Current is null
+			? TaskScheduler.Default
+			: TaskScheduler.FromCurrentSynchronizationContext();
+		_ = creation.ContinueWith(ReleaseCompleted, scheduler);
+	}
+
+	private static void ReleaseCompleted(Task<IComObject<ICoreWebView2CompositionController>?> completed)
+	{
+		if (completed.Status == TaskStatus.RanToCompletion)
+		{
+			completed.Result?.Dispose();
+			return;
 		}
 
-		// Two independent reasons to stop rendering: the window is minimized or hidden, and the application asked for an
-		// invisible view. Each owner sets its own flag and the answer is the AND of both, computed here — a plain write from
-		// either side lets one owner undo the other, so a resize used to re-show a view the app had hidden.
-		private bool _windowVisible = true;
-		private bool _contentVisible = true;
+		_ = completed.Exception; // Reading it marks the task observed.
+	}
 
-		/// <summary>
-		/// Hides or shows the browser because the window did: minimized, restored, hidden or shown. Before the browser exists
-		/// the request is only remembered and applied when it is created.
-		/// </summary>
-		internal void SetWindowVisible(bool visible)
+	/// <summary>Keeps the visual and the browser bounds in step with the client area.</summary>
+	internal void Resize(RECT clientRect)
+	{
+		if (_isDisposed)
 		{
-			if (_windowVisible == visible)
-			{
-				return;
-			}
-
-			_windowVisible = visible;
-			ApplyVisibility();
+			return;
 		}
 
-		/// <summary>
-		/// Hides or shows the browser because the application asked it to. Remembered until the browser exists, so setting it
-		/// during startup is not lost.
-		/// </summary>
-		internal void SetContentVisible(bool visible)
+		Target.Resize(clientRect);
+
+		if (_controller is { } controller)
 		{
-			if (_contentVisible == visible)
-			{
-				return;
-			}
-
-			_contentVisible = visible;
-			ApplyVisibility();
-		}
-
-		/// <summary>Pushes the combined decision to the browser, which is the only thing that ever gets written.</summary>
-		private void ApplyVisibility()
-		{
-			if (_controller is not { } controller)
-			{
-				return;
-			}
-
+			// Setting bounds on a browser that was just closed throws the invalid-state HRESULT; layout is advisory.
 			try
 			{
-				controller.IsVisible = _windowVisible && _contentVisible;
+				controller.Bounds = clientRect;
 			}
 			catch (Exception)
 			{
 				// Ignored: the browser is going away.
 			}
 		}
+	}
 
-		/// <summary>Moves keyboard focus into the browser.</summary>
-		internal void MoveFocus() => _ = _controller?.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, throwOnError: false);
+	// Two independent reasons to stop rendering: the window is minimized or hidden, and the application asked for an
+	// invisible view. Each owner sets its own flag and the answer is the AND of both, computed here — a plain write from
+	// either side lets one owner undo the other, so a resize used to re-show a view the app had hidden.
+	private bool _windowVisible = true;
+	private bool _contentVisible = true;
 
-		/// <summary>Tells the browser its parent window moved, so dropdowns and popups anchor correctly.</summary>
-		internal void NotifyParentWindowPositionChanged() => _ = _controller?.NotifyParentWindowPositionChanged(throwOnError: false);
-
-		/// <summary>Forwards a client-area pointer move.</summary>
-		internal void SendMouseMove(uint keyStates, POINT clientPoint) =>
-			SendMouse(CompositionInputHandler.MoveKind, keyStates, 0, clientPoint);
-
-		/// <summary>Forwards a client-area mouse button message.</summary>
-		internal void SendMouseButton(uint message, uint keyStates, POINT clientPoint)
+	/// <summary>
+	/// Hides or shows the browser because the window did: minimized, restored, hidden or shown. Before the browser exists
+	/// the request is only remembered and applied when it is created.
+	/// </summary>
+	internal void SetWindowVisible(bool visible)
+	{
+		if (_windowVisible == visible)
 		{
-			if (CompositionInputHandler.ButtonKind(message) is not { } kind)
-			{
-				return;
-			}
-
-			// Double-clicks arrive as down/up/dblclk; the browser needs all three to select words and lines.
-			SendMouse(kind, keyStates, 0, clientPoint);
+			return;
 		}
 
-		/// <summary>
-		/// Forwards a wheel message. Wheel messages carry screen coordinates (unlike every other mouse message), so the
-		/// caller converts them before arriving here.
-		/// </summary>
-		internal void SendMouseWheel(bool isHorizontal, int delta, uint keyStates, POINT clientPoint) =>
-			SendMouse(CompositionInputHandler.WheelKind(isHorizontal), keyStates, unchecked((uint)delta), clientPoint);
+		_windowVisible = visible;
+		ApplyVisibility();
+	}
 
-		/// <summary>Tells the browser the pointer left the window, so hover states can clear.</summary>
-		internal void SendMouseLeave() => SendMouse(CompositionInputHandler.LeaveKind, 0, 0, default);
-
-		/// <summary>
-		/// Forwards one <c>WM_POINTER*</c> message (touch or pen). Does nothing when the installed runtime cannot describe a
-		/// pointer; mouse messages keep working in that case.
-		/// </summary>
-		/// <summary>
-		/// Hands one pointer message to the browser. False means there was no browser to take it, or the runtime refused
-		/// pointers: the window must then let <c>DefWindowProcW</c> answer the message.
-		/// </summary>
-		internal bool SendPointer(uint message, uint pointerId) =>
-			_pointerHandler is { } handler && handler.Send(message, pointerId, _window.Handle);
-
-		/// <summary>
-		/// Gives the browser first refusal on a keyboard message before the loop translates it. This is how tab traversal,
-		/// browser accelerators and IME-driven text composition arrive at a composition-hosted page.
-		/// </summary>
-		/// <param name="messageAddress">Address of the <c>MSG</c> being pumped; WebView2 reads it, it is not copied.</param>
-		/// <returns><see langword="true"/> when the browser consumed the message and the loop must not translate it.</returns>
-		internal bool TryTranslateAccelerator(nint messageAddress)
+	/// <summary>
+	/// Hides or shows the browser because the application asked it to. Remembered until the browser exists, so setting it
+	/// during startup is not lost.
+	/// </summary>
+	internal void SetContentVisible(bool visible)
+	{
+		if (_contentVisible == visible)
 		{
-			if (_isDisposed || _inPlaceActiveObject is null)
-			{
-				return false;
-			}
-
-			// S_OK only. This is IOleInPlaceActiveObject, whose contract answers S_FALSE for "the message was not translated"
-			// and instructs the container to do its own translation in exactly that case; a success-code test (SUCCEEDED is
-			// >= 0) would swallow S_FALSE and skip TranslateMessage. A composition-hosted page builds text from the key events
-			// it receives, so typing survives either way here — the strict test is what the contract asks for, and it is what a
-			// windowed hosting mode or an older runtime would need. Anything else, including a browser that just died, leaves
-			// the message to the normal loop.
-			return _inPlaceActiveObject.Object.TranslateAccelerator(messageAddress).Value == 0;
+			return;
 		}
 
-		private void SendMouse(COREWEBVIEW2_MOUSE_EVENT_KIND kind, uint keyStates, uint mouseData, POINT clientPoint)
-		{
-			if (_isDisposed || _compositionController is null)
-			{
-				return;
-			}
+		_contentVisible = visible;
+		ApplyVisibility();
+	}
 
-			// The browser can disappear under us (crash, teardown); input is best-effort by nature.
-			_ = _compositionController.Object.SendMouseInput(
-				kind,
-				CompositionInputHandler.TranslateKeyStates(keyStates),
-				mouseData,
-				clientPoint);
+	/// <summary>Pushes the combined decision to the browser, which is the only thing that ever gets written.</summary>
+	private void ApplyVisibility()
+	{
+		if (_controller is not { } controller)
+		{
+			return;
 		}
 
-		// OLE drag-registration failures are not HRESULTs in the system range, so DirectN exposes no fields for them.
-		private const int DragdropAlreadyRegistered = unchecked((int)0x80040100);
-		private const int DragdropInvalidHwnd = unchecked((int)0x80040101);
-		private const int DragdropNotRegistered = unchecked((int)0x80040001);
-
-		/// <summary>
-		/// Unregisters the drop target and drops this host's reference on the thread's OLE apartment. Revoking is best-effort:
-		/// a window being torn down may already have lost its registration, which is the case the error reports.
-		/// </summary>
-		private void ReleaseDropTarget()
+		try
 		{
-			if (Interlocked.Exchange(ref _dropTarget, null) is null)
-			{
-				return;
-			}
+			controller.IsVisible = _windowVisible && _contentVisible;
+		}
+		catch (Exception)
+		{
+			// Ignored: the browser is going away.
+		}
+	}
 
-			// The registration belongs to the HWND, so a host that another one replaced must not revoke it: doing so would
-			// unregister the newer target and leave that host believing drops are enabled. Its own apartment reference is still
-			// released below, because that count is per host.
-			if (_window.IsAttachedComposition(this))
-			{
-				var result = Native.RevokeDragDrop(_window.Handle);
-				System.Diagnostics.Debug.Assert(
-					result.IsSuccess || result.Value == DragdropNotRegistered,
-					$"RevokeDragDrop failed with 0x{result.Value:x8}");
-			}
+	/// <summary>Moves keyboard focus into the browser.</summary>
+	internal void MoveFocus() => _ = _controller?.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, throwOnError: false);
 
-			OleApartment.Release();
+	/// <summary>Tells the browser its parent window moved, so dropdowns and popups anchor correctly.</summary>
+	internal void NotifyParentWindowPositionChanged() => _ = _controller?.NotifyParentWindowPositionChanged(throwOnError: false);
+
+	/// <summary>Forwards a client-area pointer move.</summary>
+	internal void SendMouseMove(uint keyStates, POINT clientPoint) =>
+		SendMouse(CompositionInputHandler.MoveKind, keyStates, 0, clientPoint);
+
+	/// <summary>Forwards a client-area mouse button message.</summary>
+	internal void SendMouseButton(uint message, uint keyStates, POINT clientPoint)
+	{
+		if (CompositionInputHandler.ButtonKind(message) is not { } kind)
+		{
+			return;
 		}
 
-		private void HandleCursorChanged(object? sender, HCURSOR cursor)
-		{
-			if (_isDisposed)
-			{
-				return;
-			}
+		// Double-clicks arrive as down/up/dblclk; the browser needs all three to select words and lines.
+		SendMouse(kind, keyStates, 0, clientPoint);
+	}
 
-			// WM_SETCURSOR applies it on the next mouse move; applying it now also covers a cursor change while the
-			// pointer is stationary (a page restyling the element under the pointer).
-			_window.SetWebViewCursor(cursor);
-			_ = Native.SetCursor(cursor);
+	/// <summary>
+	/// Forwards a wheel message. Wheel messages carry screen coordinates (unlike every other mouse message), so the
+	/// caller converts them before arriving here.
+	/// </summary>
+	internal void SendMouseWheel(bool isHorizontal, int delta, uint keyStates, POINT clientPoint) =>
+		SendMouse(CompositionInputHandler.WheelKind(isHorizontal), keyStates, unchecked((uint)delta), clientPoint);
+
+	/// <summary>Tells the browser the pointer left the window, so hover states can clear.</summary>
+	internal void SendMouseLeave() => SendMouse(CompositionInputHandler.LeaveKind, 0, 0, default);
+
+	/// <summary>
+	/// Forwards one <c>WM_POINTER*</c> message (touch or pen). Does nothing when the installed runtime cannot describe a
+	/// pointer; mouse messages keep working in that case.
+	/// </summary>
+	/// <summary>
+	/// Hands one pointer message to the browser. False means there was no browser to take it, or the runtime refused
+	/// pointers: the window must then let <c>DefWindowProcW</c> answer the message.
+	/// </summary>
+	internal bool SendPointer(uint message, uint pointerId) =>
+		_pointerHandler is { } handler && handler.Send(message, pointerId, _window.Handle);
+
+	/// <summary>
+	/// Gives the browser first refusal on a keyboard message before the loop translates it. This is how tab traversal,
+	/// browser accelerators and IME-driven text composition arrive at a composition-hosted page.
+	/// </summary>
+	/// <param name="messageAddress">Address of the <c>MSG</c> being pumped; WebView2 reads it, it is not copied.</param>
+	/// <returns><see langword="true"/> when the browser consumed the message and the loop must not translate it.</returns>
+	internal bool TryTranslateAccelerator(nint messageAddress)
+	{
+		if (_isDisposed || _inPlaceActiveObject is null)
+		{
+			return false;
 		}
 
-		/// <inheritdoc />
-		public void Dispose()
+		// S_OK only. This is IOleInPlaceActiveObject, whose contract answers S_FALSE for "the message was not translated"
+		// and instructs the container to do its own translation in exactly that case; a success-code test (SUCCEEDED is
+		// >= 0) would swallow S_FALSE and skip TranslateMessage. A composition-hosted page builds text from the key events
+		// it receives, so typing survives either way here — the strict test is what the contract asks for, and it is what a
+		// windowed hosting mode or an older runtime would need. Anything else, including a browser that just died, leaves
+		// the message to the normal loop.
+		return _inPlaceActiveObject.Object.TranslateAccelerator(messageAddress).Value == 0;
+	}
+
+	private void SendMouse(COREWEBVIEW2_MOUSE_EVENT_KIND kind, uint keyStates, uint mouseData, POINT clientPoint)
+	{
+		if (_isDisposed || _compositionController is null)
 		{
-			if (_isDisposed)
-			{
-				return;
-			}
+			return;
+		}
 
-			_isDisposed = true;
+		// The browser can disappear under us (crash, teardown); input is best-effort by nature.
+		_ = _compositionController.Object.SendMouseInput(
+			kind,
+			CompositionInputHandler.TranslateKeyStates(keyStates),
+			mouseData,
+			clientPoint);
+	}
 
-			// Revoke before closing the browser: a drag still in flight must not be forwarded to a controller that is gone.
-			ReleaseDropTarget();
+	// OLE drag-registration failures are not HRESULTs in the system range, so DirectN exposes no fields for them.
+	private const int DragdropAlreadyRegistered = unchecked((int)0x80040100);
+	private const int DragdropInvalidHwnd = unchecked((int)0x80040101);
+	private const int DragdropNotRegistered = unchecked((int)0x80040001);
+
+	/// <summary>
+	/// Unregisters the drop target and drops this host's reference on the thread's OLE apartment. Revoking is best-effort:
+	/// a window being torn down may already have lost its registration, which is the case the error reports.
+	/// </summary>
+	private void ReleaseDropTarget()
+	{
+		if (Interlocked.Exchange(ref _dropTarget, null) is null)
+		{
+			return;
+		}
+
+		// The registration belongs to the HWND, so a host that another one replaced must not revoke it: doing so would
+		// unregister the newer target and leave that host believing drops are enabled. Its own apartment reference is still
+		// released below, because that count is per host.
+		if (_window.IsAttachedComposition(this))
+		{
+			var result = Native.RevokeDragDrop(_window.Handle);
+			System.Diagnostics.Debug.Assert(
+				result.IsSuccess || result.Value == DragdropNotRegistered,
+				$"RevokeDragDrop failed with 0x{result.Value:x8}");
+		}
+
+		OleApartment.Release();
+	}
+
+	private void HandleCursorChanged(object? sender, HCURSOR cursor)
+	{
+		if (_isDisposed)
+		{
+			return;
+		}
+
+		// WM_SETCURSOR applies it on the next mouse move; applying it now also covers a cursor change while the
+		// pointer is stationary (a page restyling the element under the pointer).
+		_window.SetWebViewCursor(cursor);
+		_ = Native.SetCursor(cursor);
+	}
+
+	/// <inheritdoc />
+	public void Dispose()
+	{
+		if (_isDisposed)
+		{
+			return;
+		}
+
+		_isDisposed = true;
+
+		// Revoke before closing the browser: a drag still in flight must not be forwarded to a controller that is gone.
+		ReleaseDropTarget();
+		ReleaseBrowser();
+		Target.Dispose();
+	}
+
+	/// <summary>
+	/// Drops a browser that a start attempt created but never finished with, so a later attempt can create a fresh one.
+	/// The host stays usable: it belongs to the window, not to one attempt, and its composition visual and drop registration
+	/// are exactly what the next browser needs.
+	/// </summary>
+	internal void ResetBrowser()
+	{
+		if (!_isDisposed)
+		{
 			ReleaseBrowser();
-			Target.Dispose();
 		}
+	}
 
-		/// <summary>
-		/// Drops a browser that a start attempt created but never finished with, so a later attempt can create a fresh one.
-		/// The host stays usable: it belongs to the window, not to one attempt, and its composition visual and drop registration
-		/// are exactly what the next browser needs.
-		/// </summary>
-		internal void ResetBrowser()
+	private void ReleaseBrowser()
+	{
+		// Order matters: unsubscribe, then detach the visual, then close the controller, then drop the wrappers.
+		Interlocked.Exchange(ref _controllerEvents, null)?.Dispose();
+		Interlocked.Exchange(ref _pointerHandler, null);
+		Interlocked.Exchange(ref _inPlaceActiveObject, null)?.Dispose();
+
+		var compositionController = Interlocked.Exchange(ref _compositionController, null);
+		if (compositionController is not null)
 		{
-			if (!_isDisposed)
+			try
 			{
-				ReleaseBrowser();
+				compositionController.RootVisualTarget = null;
+			}
+			catch (Exception)
+			{
+				// The browser process may already be gone.
 			}
 		}
 
-		private void ReleaseBrowser()
-		{
-			// Order matters: unsubscribe, then detach the visual, then close the controller, then drop the wrappers.
-			Interlocked.Exchange(ref _controllerEvents, null)?.Dispose();
-			Interlocked.Exchange(ref _pointerHandler, null);
-			Interlocked.Exchange(ref _inPlaceActiveObject, null)?.Dispose();
+		var controller = Interlocked.Exchange(ref _controller, null);
+		controller?.Close(throwOnError: false);
 
-			var compositionController = Interlocked.Exchange(ref _compositionController, null);
-			if (compositionController is not null)
-			{
-				try
-				{
-					compositionController.RootVisualTarget = null;
-				}
-				catch (Exception)
-				{
-					// The browser process may already be gone.
-				}
-			}
-
-			var controller = Interlocked.Exchange(ref _controller, null);
-			controller?.Close(throwOnError: false);
-
-			Interlocked.Exchange(ref _webView, null)?.Dispose();
-			controller?.Dispose();
-			compositionController?.Dispose();
-		}
+		Interlocked.Exchange(ref _webView, null)?.Dispose();
+		controller?.Dispose();
+		compositionController?.Dispose();
 	}
 }

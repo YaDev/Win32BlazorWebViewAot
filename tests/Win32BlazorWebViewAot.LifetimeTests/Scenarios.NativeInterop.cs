@@ -130,6 +130,16 @@ internal static partial class Program
 	[DllImport("user32.dll")]
 	private static extern IntPtr SendMessageW(IntPtr hWnd, uint message, IntPtr wParam, nint lParam);
 
+	// A timer posts WM_TIMER to the owning thread's queue, which is how a scenario puts a non-input message in front of the drain.
+	[DllImport("user32.dll")]
+	private static extern UIntPtr SetTimer(IntPtr hWnd, UIntPtr nID, uint uElapse, IntPtr lpTimerFunc);
+
+	[DllImport("user32.dll")]
+	private static extern bool KillTimer(IntPtr hWnd, UIntPtr nID);
+
+	[DllImport("user32.dll")]
+	private static extern bool DestroyWindow(IntPtr hWnd);
+
 	[DllImport("user32.dll")]
 	private static extern HWND GetForegroundWindow();
 
@@ -141,6 +151,38 @@ internal static partial class Program
 
 	[DllImport("user32.dll")]
 	private static extern bool BringWindowToTop(IntPtr hWnd);
+
+	// GDI objects held by this process. An HICON is one, so installs that never release what they replaced show up here as growth.
+	[DllImport("user32.dll")]
+	private static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+
+	private const uint GuiGdiObjects = 0;
+
+	private static int GdiObjectCount() => (int)GetGuiResources(Process.GetCurrentProcess().Handle, GuiGdiObjects);
+
+	/// <summary>
+	/// Whether a handle WM_GETICON answered with is still an icon Windows can read. GetIconInfo returns the bitmaps as new GDI objects,
+	/// so both are deleted here — otherwise this probe leaks two objects per call and reports its own growth.
+	/// </summary>
+	private static bool IsLiveIcon(nint handle)
+	{
+		if (handle == 0 || !Functions.GetIconInfo(handle, out var info))
+		{
+			return false;
+		}
+
+		if (info.hbmMask != 0)
+		{
+			_ = Functions.DeleteObject(new DirectN.HGDIOBJ(info.hbmMask));
+		}
+
+		if (info.hbmColor != 0)
+		{
+			_ = Functions.DeleteObject(new DirectN.HGDIOBJ(info.hbmColor));
+		}
+
+		return true;
+	}
 
 	/// <summary>
 	/// Hovers a pixel until it reports the wanted cursor, re-raising the window between attempts. Cursor shape is a live-desktop

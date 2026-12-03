@@ -49,19 +49,98 @@ public sealed class WindowDpiHelperTests
 
 	/// <summary>
 	/// A host that settles DPI awareness itself — an application manifest declaring it, or its own call at startup — says so through
-	/// <see cref="Win32Window.ManagesProcessDpiAwareness"/>, and then the process must be left untouched. All three steps are asserted
-	/// in one test because they are one story: declined, asked once, asked again. Windows lets a single caller win, so the second
-	/// window on any thread has nothing to do.
+	/// <see cref="Win32Window.ManagesProcessDpiAwareness"/>, and then the process must be left untouched. Only the refusals are asserted
+	/// on the real entry point: whether Windows accepts the ask depends on what this process already declared, so the accepted/refused
+	/// pair is covered through <see cref="WindowDpiHelper.RequestAwareness"/> with a stand-in for the API.
 	/// </summary>
 	[Fact]
 	public void TryEnsurePerMonitorDpiAwareness_LeavesTheProcessAloneWhenDeclined()
 	{
 		Assert.False(WindowDpiHelper.TryEnsurePerMonitorDpiAwareness(requested: false));
 
-		// The first window that asks is the one that settles it.
-		Assert.True(WindowDpiHelper.TryEnsurePerMonitorDpiAwareness(requested: true));
+		// The first call to reach the flag settles it, whatever the stand-in returns.
+		_ = WindowDpiHelper.TryEnsurePerMonitorDpiAwareness(requested: true);
 
 		// And a later window must not repeat a call Windows would refuse anyway.
-		Assert.False(WindowDpiHelper.TryEnsurePerMonitorDpiAwareness(requested: true));
+		Assert.False(WindowDpiHelper.TryEnsurePerMonitorDpiAwareness(requested: true), "a second window has nothing left to ask");
+	}
+
+	/// <summary>
+	/// The answer the caller gets is the answer Windows gave, not the fact that a call was made. A process that was already aware — by
+	/// manifest or by an earlier module — answers refusal, and reporting success there would describe awareness nobody confirmed.
+	/// </summary>
+	[Fact]
+	public void RequestAwareness_WhenWindowsRefuses_ReportsFalse()
+	{
+		var settled = 0;
+
+		Assert.False(WindowDpiHelper.RequestAwareness(requested: true, ref settled, () => false));
+	}
+
+	[Fact]
+	public void RequestAwareness_WhenWindowsAccepts_ReportsTrue()
+	{
+		var settled = 0;
+
+		Assert.True(WindowDpiHelper.RequestAwareness(requested: true, ref settled, () => true));
+	}
+
+	[Fact]
+	public void RequestAwareness_AskedOnce_DoesNotAskAgain()
+	{
+		// Awareness cannot be taken back, so a second ask is worse than useless: it can only fail.
+		var settled = 0;
+		var asks = 0;
+
+		Assert.True(WindowDpiHelper.RequestAwareness(requested: true, ref settled, () => { asks++; return true; }));
+		Assert.False(WindowDpiHelper.RequestAwareness(requested: true, ref settled, () => { asks++; return true; }));
+		Assert.Equal(1, asks);
+	}
+
+	[Fact]
+	public void RequestAwareness_Declined_DoesNotAsk()
+	{
+		var settled = 0;
+		var asks = 0;
+
+		Assert.False(WindowDpiHelper.RequestAwareness(requested: false, ref settled, () => { asks++; return true; }));
+		Assert.Equal(0, asks);
+	}
+
+	/// <summary>
+	/// An interactive size limit is stored as the DIP intent behind it and converted again when Windows asks for the tracking sizes, so a
+	/// window moved to another scale keeps the size its application meant. The conversion back has to return the very pixel value it was
+	/// given at that DPI: rounding up turns one of these round trips into a limit one pixel larger than the number that was set.
+	/// </summary>
+	[Theory]
+	[InlineData(96u)]
+	[InlineData(120u)]
+	[InlineData(125u)]
+	[InlineData(144u)]
+	[InlineData(150u)]
+	[InlineData(175u)]
+	[InlineData(192u)]
+	public void LimitToPixels_ReturnsThePixelValueItWasGivenAtThatDpi(uint dpi)
+	{
+		foreach (var pixels in new[] { 3, 7, 200, 321, 640, 1080, 4097 })
+		{
+			var stored = WindowDpiHelper.PixelToDip(pixels, dpi);
+
+			Assert.Equal(pixels, WindowDpiHelper.LimitToPixels(stored, dpi));
+		}
+	}
+
+	[Fact]
+	public void LimitToPixels_AfterADpiChange_ScalesTheStoredIntent()
+	{
+		var stored = WindowDpiHelper.PixelToDip(640, 96u);
+
+		Assert.Equal(960, WindowDpiHelper.LimitToPixels(stored, 144u));
+	}
+
+	[Fact]
+	public void LimitToPixels_NoLimitStored_IsNull()
+	{
+		Assert.Null(WindowDpiHelper.LimitToPixels(null, 144u));
 	}
 }

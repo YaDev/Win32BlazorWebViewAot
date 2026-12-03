@@ -1,5 +1,43 @@
 # Changelog
 
+## v1.1.1
+
+### Added
+- **Two build warnings around embedded content**: publishing with embedding enabled but no resource carrying the `wwwroot/` prefix, and publishing with site content left outside the executable — both otherwise show as a blank window. Warnings only, so custom embedding keeps building.
+
+### Changed
+- **Logging uses source-generated entries with fixed event ids.** A failure is logged after subscribers run: Debug when one marks it handled, Error only when none does.
+- **The repository builds on any .NET 10 SDK band**, and a `.gitattributes` file keeps test fixture bytes independent of line-ending settings.
+
+### Fixed
+- **Failures and shutdown:**
+  - An exception with no subscriber ends the process; the re-throw was made inside a task, which left the application running on a blank page. Under Native AOT an escaped exception was reported without ending the process, so there the failure is written to standard error before the exit.
+  - Work still queued when a window closes faults with `Win32DispatcherException` instead of never returning.
+  - A post that `PostMessageW` fails is delivered to `UnhandledException`; its await continuation previously vanished with no log and no exception.
+  - A failure reported during shutdown no longer turns a normal exit into a crash; subscribers still receive it.
+- **Input while work is busy:**
+  - Mouse wheel and extra-button messages are dispatched between queued items; the range stopped at `0x0209`, one below `WM_MOUSELAST`.
+  - Timer, command, menu and color messages are left out of that pass, where a move or menu loop stalled every posted callback.
+  - Keys taken between queued items keep tab traversal, browser accelerators and IME composition — they now go through the pump's accelerator step, which runs only for keyboard messages.
+  - A batch of queued work costs one wake-up message instead of one per item.
+- **View startup:**
+  - Root component changes are applied one after another; a failure on one component no longer stops the rest, and a mount is recorded only once the renderer accepts it.
+  - Cancellation is honored during controller creation and while waiting for a shared environment — stopping that wait leaves the creation intact for other views.
+- **Served content:**
+  - Files above 1 MB are copied off the UI thread, so input keeps flowing while a large asset loads.
+  - `Range` requests return `206` with `Content-Range`, and one past the end returns `416`; `<video>` and `<audio>` can seek.
+  - A nested host page resolves to itself instead of matching a root-level `index.html`.
+- **Window layer:**
+  - A window class name registered by another module is rejected; it was accepted before, and the window bound to that module's procedure.
+  - Icons are installed before the previous handles are released — no reference to freed handles, no leak per assignment — and re-applied after a DPI change.
+  - `MinWidth`, `MinHeight`, `MaxWidth` and `MaxHeight` rescale on a DPI change; setters and getters still take screen pixels.
+  - A failed per-monitor DPI awareness call is reported as a failure.
+  - Setting `Title` or `Icon`, or calling `Show()`/`Hide()`, from another thread now throws `InvalidOperationException` instead of running unchecked.
+
+### Security
+- An address is judged by scheme, host and port; hosts alone previously counted `http://0.0.0.1:8080/` as application content for an app served from `https://0.0.0.1/`.
+- An external launch uses the escaped absolute address instead of the decoded form passed to the shell.
+
 ## v1.1.0
 
 ### Added

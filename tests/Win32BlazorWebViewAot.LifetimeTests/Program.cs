@@ -20,7 +20,7 @@ using SET_WINDOW_POS_FLAGS = DirectN.SET_WINDOW_POS_FLAGS;
 namespace Win32BlazorWebViewAot.LifetimeTests;
 
 /// <summary>
-/// The lifetime harness: sixty-five scenarios driven against real windows and a real WebView2 runtime. A scenario fails
+/// The lifetime harness: seventy-five scenarios driven against real windows and a real WebView2 runtime. A scenario fails
 /// when it throws, when an exception reaches a view's unhandled-exception handler (that means something escaped, which is
 /// what would crash a real app), or when work that must finish never finishes.
 /// </summary>
@@ -33,7 +33,9 @@ namespace Win32BlazorWebViewAot.LifetimeTests;
 /// file for its category.
 /// </remarks>
 /// <remarks>
-/// Usage: <c>Win32BlazorWebViewAot.LifetimeTests [delayMs] [--hold ms] [--only substring] [--verbose]</c>. Exit code 0 = all pass.
+/// Usage: <c>Win32BlazorWebViewAot.LifetimeTests [delayMs] [--hold ms] [--only substring] [--verbose] [--crash-probe promote|suppress]</c>.
+/// Exit code 0 = all pass. <c>--crash-probe</c> does not run scenarios: it queues work that throws and pumps, so the exit code of this
+/// process answers whether a failure nobody claims ends it (see scenario 17).
 /// The scenarios run on one STA thread and pump Win32 messages themselves (<see cref="Pump"/>), because the library's own
 /// callbacks — WebView2 completion, queued work — are delivered by that loop. Nothing here may block the thread.
 /// </remarks>
@@ -83,6 +85,9 @@ internal static partial class Program
 			s_hold = TimeSpan.FromMilliseconds(hold);
 		}
 
+		// Set before the handlers below: a probe run must not execute the scenario list.
+		var crashProbe = GetOptionValue(args, "--crash-probe");
+
 		var only = GetOptionValue(args, "--only");
 
 		AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -96,6 +101,13 @@ internal static partial class Program
 			s_unobserved.Enqueue(e.Exception.GetBaseException().Message);
 			e.SetObserved();
 		};
+
+		// The AppDomain handler above is deliberately installed first: in probe mode it is the evidence that the runtime's
+		// unhandled path ran before termination.
+		if (crashProbe is not null)
+		{
+			return RunCrashProbe(crashProbe);
+		}
 
 		var scenarios = new (string Name, Action<IServiceProvider, int> Run)[]
 		{
@@ -186,6 +198,16 @@ internal static partial class Program
 				(sp, ms) => MoveAndCenterRepositionWithoutResizing(sp, ms)),
 			("67 Window bounds read and write as one rectangle",
 				(sp, ms) => WindowBoundsReadAndWriteAsOneRectangle(sp, ms)),
+			("68 Work still queued when the queue is disposed faults instead of hanging",
+				(sp, ms) => WorkQueuedAtDisposalFaults(sp, ms)),
+			("69 A batch of queued work needs one wake-up message", (sp, ms) => WakeUpsAreCoalesced(sp, ms)),
+			("70 A start stopped while waiting for a shared environment leaves that creation intact",
+				(sp, ms) => StopWaitingForASharedEnvironment(ms)),
+			("71 A large asset is served without stalling the pump", (sp, ms) => LargeAssetServedWithoutStallingThePump(sp, ms)),
+			("72 A ranged request gets partial content and its headers", (sp, ms) => RangedRequestGetsPartialContent(sp, ms)),
+			("73 Window members refuse a call from another thread", (sp, ms) => WindowMembersRefuseAForeignThread(sp, ms)),
+			("74 A failure marked handled is logged below Error", (sp, ms) => HandledFailureIsLoggedBelowError(sp, ms)),
+			("75 An unclaimed failure during teardown is reported without crashing", (sp, ms) => TeardownFailureIsReportedWithoutCrashing(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),
@@ -289,9 +311,11 @@ internal static partial class Program
 		services.AddWin32BlazorWebViewAot();
 		services.AddLogging(builder =>
 		{
-			// Warning, not Error: scenario 18 asserts on the refusal log line the navigation handler writes at Warning.
+			// Warning, not Error: scenario 18 asserts on the refusal log line the navigation handler writes at Warning. The provider
+			// must request that level too — a source-generated helper checks IsEnabled first, so an entry below the provider's own
+			// minimum is filtered before the provider is called.
 			builder.SetMinimumLevel(LogLevel.Warning);
-			builder.AddProvider(new CapturingLoggerProvider(s_logged));
+			builder.AddProvider(new CapturingLoggerProvider(s_logged, LogLevel.Warning));
 		});
 
 		return services.BuildServiceProvider();
@@ -482,7 +506,7 @@ internal static partial class Program
 	/// Captures log lines. They are reported with the scenario but are not failures by themselves, except where a scenario reads
 	/// them as evidence — those pass the level they need, because a capture that cannot see the message proves nothing about it.
 	/// </summary>
-	private sealed class CapturingLoggerProvider(ConcurrentQueue<string> sink, LogLevel minimum = LogLevel.Error) : ILoggerProvider, ILogger
+	private sealed class CapturingLoggerProvider(ConcurrentQueue<string> sink, LogLevel minimum = LogLevel.Error, bool showLevel = false) : ILoggerProvider, ILogger
 	{
 		public ILogger CreateLogger(string categoryName) => this;
 
@@ -491,8 +515,13 @@ internal static partial class Program
 
 		public bool IsEnabled(LogLevel logLevel) => logLevel >= minimum;
 
-		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-			sink.Enqueue(exception is null ? formatter(state, exception) : $"{exception.GetType().Name}: {exception.Message}");
+		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+		{
+			var message = exception is null ? formatter(state, exception) : $"{exception.GetType().Name}: {exception.Message}";
+
+			// The level belongs in the entry wherever a scenario asserts on it; a capture limited to Error records no lower level.
+			sink.Enqueue(showLevel ? $"{logLevel} {message}" : message);
+		}
 
 		public void Dispose()
 		{

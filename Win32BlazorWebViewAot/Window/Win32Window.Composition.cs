@@ -35,6 +35,9 @@ public partial class Win32Window
 		_ = Native.SetWindowPos(Handle, HWND.Null, suggested.left, suggested.top, suggested.Width, suggested.Height,
 			SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_FRAMECHANGED);
 
+		// The icon sizes come from the display metrics, so a window that moved to another scale is showing bitmaps built for the old one.
+		ApplyIcon();
+
 		OnDpiChanged(Dpi);
 	}
 }

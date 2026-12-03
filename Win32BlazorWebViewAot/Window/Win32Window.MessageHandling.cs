@@ -223,7 +223,7 @@ public partial class Win32Window
 					MessageParameters.KeyStates(wParam),
 					MessageParameters.ToPoint(lParam));
 
-				if (MessageParameters.IsButtonUp(message) && !_hasButtonsPressed())
+				if (MessageParameters.IsButtonUp(message) && !HasButtonsPressed())
 				{
 					ReleaseMouseCapture();
 				}

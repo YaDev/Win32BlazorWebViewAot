@@ -137,8 +137,8 @@ public partial class Win32Window
 
 	/// <summary>
 	/// Called from <c>WM_GETMINMAXINFO</c>. The base applies <see cref="MinWidth"/>, <see cref="MinHeight"/>,
-	/// <see cref="MaxWidth"/> and <see cref="MaxHeight"/>: a value set by the application is written as given, and for an axis with no
-	/// value the larger of Windows' own minimum and the built-in floor of 200 × 120 device-independent pixels applies. The maximum feeds
+	/// <see cref="MaxWidth"/> and <see cref="MaxHeight"/> as pixels for this display, and for an axis with no value the larger of
+	/// Windows' own minimum and the built-in floor of 200 × 120 device-independent pixels applies. The maximum feeds
 	/// <c>ptMaxTrackSize</c> only, so a maximized window still reaches the work area. Borderless maximizes to the monitor work area (it has no
 	/// frame of its own to account for); with a native caption Windows does that arithmetic itself.
 	/// </summary>
@@ -173,10 +173,23 @@ public partial class Win32Window
 
 		var minimumWidth = WindowDpiHelper.DipToPixel(200, Dpi);
 		var minimumHeight = WindowDpiHelper.DipToPixel(120, Dpi);
-		info.ptMinTrackSize.x = ResolveMinimumTrackSize(_minWidth, info.ptMinTrackSize.x, minimumWidth);
-		info.ptMinTrackSize.y = ResolveMinimumTrackSize(_minHeight, info.ptMinTrackSize.y, minimumHeight);
-		info.ptMaxTrackSize.x = _maxWidth ?? info.ptMaxTrackSize.x;
-		info.ptMaxTrackSize.y = _maxHeight ?? info.ptMaxTrackSize.y;
+
+		// The stored limits are DIP, so they are converted for the display this window is on now — a limit set at 100 % still means the
+		// same size after a move to 150 %.
+		info.ptMinTrackSize.x = ResolveMinimumTrackSize(
+			WindowDpiHelper.LimitToPixels(_minWidthDip, Dpi), info.ptMinTrackSize.x, minimumWidth);
+		info.ptMinTrackSize.y = ResolveMinimumTrackSize(
+			WindowDpiHelper.LimitToPixels(_minHeightDip, Dpi), info.ptMinTrackSize.y, minimumHeight);
+
+		if (WindowDpiHelper.LimitToPixels(_maxWidthDip, Dpi) is { } maxWidth)
+		{
+			info.ptMaxTrackSize.x = maxWidth;
+		}
+
+		if (WindowDpiHelper.LimitToPixels(_maxHeightDip, Dpi) is { } maxHeight)
+		{
+			info.ptMaxTrackSize.y = maxHeight;
+		}
 	}
 
 	/// <summary>

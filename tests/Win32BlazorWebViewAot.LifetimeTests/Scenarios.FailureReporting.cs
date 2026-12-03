@@ -30,6 +30,7 @@ internal static partial class Program
 	private static void ThrowingMessageHandlerIsReported(IServiceProvider services, int delay)
 	{
 		// The library's failure channel for this boundary: an app sees the exception instead of the process dying with it.
+		// Claiming is part of what an app that handles a failure does — an unclaimed report is promoted, which scenario 17 covers.
 		var reported = new List<Win32UnhandledExceptionEventArgs>();
 		EventHandler<Win32UnhandledExceptionEventArgs> watch = (_, args) =>
 		{
@@ -37,6 +38,8 @@ internal static partial class Program
 			{
 				reported.Add(args);
 			}
+
+			args.Handled = true;
 		};
 
 		Win32Window.UnhandledMessageException += watch;
@@ -108,79 +111,165 @@ internal static partial class Program
 		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close after its handler threw");
 	}
 
-	// The other half of the boundary's contract: an app that marks a reported failure handled has said it dealt with it, so
-	// nothing is promoted to the runtime's unhandled path; one that does not must still see it there. Absence alone proves
-	// nothing, so phase A runs first as a control and fails if promotion is not observable in this process at all.
+	// The other half of the boundary's contract: a subscriber that marks a reported failure handled has said it dealt with it, so
+	// nothing is promoted; one that does not must still see the process end. Promotion IS termination, so it cannot be observed from
+	// inside the process that dies — an unobserved-task event on a collector thread says nothing about whether an application's host
+	// sees the failure. Each phase therefore runs a child copy of this harness and reads its exit code.
 	private static void HandledFlagControlsPromotion(IServiceProvider services, int delay)
 	{
-		// Phase A (control): no subscriber sets Handled, so the failure must reach TaskScheduler.UnobservedTaskException.
-		DrainUnobserved();
-		ThrowOnceAndCollect("Deliberate unhandled failure", handled: false);
-		if (!UnobservedContains("Deliberate unhandled failure"))
+		var promoted = RunCrashProbeChild(ProbePromote);
+		if (promoted.ExitCode == 0 || !promoted.Output.Contains(CrashProbeMarker, StringComparison.Ordinal))
 		{
 			throw new InvalidOperationException(
-				"An unhandled boundary failure never reached the unobserved-task path, so phase B would prove nothing.");
+				$"A failure no subscriber claimed was not promoted: the child exited {promoted.ExitCode} ({Summarize(probeOutput: promoted.Output)}).");
 		}
 
-		// Phase B: the same failure with a subscriber that marks it handled must stay out of that path.
-		DrainUnobserved();
-		ThrowOnceAndCollect("Deliberate suppressed failure", handled: true);
-		if (UnobservedContains("Deliberate suppressed failure"))
+		var suppressed = RunCrashProbeChild(ProbeSuppress);
+		if (suppressed.ExitCode != 0 || !suppressed.Output.Contains(ProbeSurvived, StringComparison.Ordinal))
 		{
 			throw new InvalidOperationException(
-				"Handled was ignored: the failure was promoted to an unhandled exception after a subscriber claimed it.");
+				$"Handled was ignored: the child whose subscriber claimed the failure exited {suppressed.ExitCode} " +
+				$"({Summarize(probeOutput: suppressed.Output)}).");
 		}
+
+		s_notes.Add($"unclaimed failure ended the child with exit code {promoted.ExitCode}; a claimed one ran to completion");
 	}
 
-	/// <summary>Moves a window whose handler throws once, then gives finalizers a turn so any promotion becomes observable.</summary>
-	private static void ThrowOnceAndCollect(string marker, bool handled)
+	// Teardown must not turn a report into a crash. Which upstream failures are an expected race with shutdown is decided by
+	// matching exception wording (Win32Dispatcher.TryExplainShutdownRace); if that wording moves, an unclaimed report arrives
+	// during teardown instead of being excused, and promoting it would replace a normal exit with a faulting process.
+	private const string TeardownProbeMarker = "Win32BlazorWebViewAot harness teardown failure";
+	private const string ProbeTeardownCompleted = "teardown-complete";
+	private const string ProbeTeardownAnnounced = "teardown-announced";
+
+	/// <summary>
+	/// A failure reported after shutdown has begun reaches subscribers and ends the process as a normal exit. Both halves of
+	/// "shutdown has begun" are probed: the queue closed, and teardown announced before anything was closed.
+	/// </summary>
+	private static void TeardownFailureIsReportedWithoutCrashing(IServiceProvider services, int delay)
 	{
-		EventHandler<Win32UnhandledExceptionEventArgs> watch = (_, args) =>
+		var closed = RunCrashProbeChild(ProbeTeardownCompleted);
+		if (closed.ExitCode != 0 || !closed.Output.Contains(ProbeSurvived, StringComparison.Ordinal))
 		{
-			if (handled)
+			throw new InvalidOperationException(
+				$"An unclaimed failure after the queue was closed ended the process: exit {closed.ExitCode} " +
+				$"({Summarize(probeOutput: closed.Output)}).");
+		}
+
+		var announced = RunCrashProbeChild(ProbeTeardownAnnounced);
+		if (announced.ExitCode != 0 || !announced.Output.Contains(ProbeSurvived, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException(
+				$"An unclaimed failure after shutdown was announced ended the process: exit {announced.ExitCode} " +
+				$"({Summarize(probeOutput: announced.Output)}).");
+		}
+
+		s_notes.Add("unclaimed failures during teardown reported and exited 0; promotion still applies outside shutdown (17)");
+	}
+
+	private const string CrashProbeMarker = "Win32BlazorWebViewAot harness deliberate promotion";
+	private const string ProbePromote = "promote";
+	private const string ProbeSuppress = "suppress";
+	private const string ProbeSurvived = "SURVIVED";
+
+	/// <summary>
+	/// Child-process mode: queue work that throws, then pump. With no subscriber the promotion ends this process; with one that marks
+	/// the failure handled, the run reaches its end and prints <see cref="ProbeSurvived"/>.
+	/// </summary>
+	private static int RunCrashProbe(string mode)
+	{
+		var queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+		var claimed = 0;
+
+		if (mode.Equals(ProbeSuppress, StringComparison.Ordinal))
+		{
+			EventHandler<Win32UnhandledExceptionEventArgs> claim = (_, args) =>
 			{
 				args.Handled = true;
-			}
+				_ = Interlocked.Increment(ref claimed);
+			};
+
+			queue.UnhandledException += claim;
+		}
+
+		var teardown = mode.Equals(ProbeTeardownCompleted, StringComparison.Ordinal)
+			|| mode.Equals(ProbeTeardownAnnounced, StringComparison.Ordinal);
+
+		EventHandler<Win32UnhandledExceptionEventArgs> observer = (_, args) =>
+		{
+			Console.WriteLine($"REPORTED {args.Exception.GetType().Name}: {args.Exception.Message}");
 		};
 
-		Win32Window.UnhandledMessageException += watch;
-		try
+		if (teardown)
 		{
-			var window = new ThrowingWindow("Win32BlazorWebViewAot.LifetimeTests") { QuitOnDestroy = false, Marker = marker };
-			window.Show();
-			Pump.For(TimeSpan.FromMilliseconds(150));
+			// Deliberately not marking the failure handled: this probe is about promotion, not about claims.
+			queue.UnhandledException += observer;
 
-			if (!GetWindowRect(window.Handle, out var before))
+			if (!queue.TryPost(static () => throw new ArgumentException(TeardownProbeMarker)))
 			{
-				throw new InvalidOperationException("GetWindowRect failed on a live window.");
+				Console.WriteLine("PROBE-REFUSED the queue would not take the work.");
+				return 3;
 			}
 
-			_ = SetWindowPos(
-				window.Handle,
-				HWND.Null,
-				before.Left + 30,
-				before.Top + 30,
-				0,
-				0,
-				SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOZORDER);
-
-			Pump.For(TimeSpan.FromMilliseconds(150));
-			window.Close();
-			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+			if (mode.Equals(ProbeTeardownAnnounced, StringComparison.Ordinal))
+			{
+				new Win32Dispatcher(queue, _ => { }).NotifyShuttingDown();
+			}
+			else
+			{
+				queue.Complete();
+			}
 		}
-		finally
+		else if (!queue.TryPost(static () => throw new InvalidOperationException(CrashProbeMarker)))
 		{
-			Win32Window.UnhandledMessageException -= watch;
+			Console.WriteLine("PROBE-REFUSED the queue would not take the work.");
+			return 3;
 		}
 
-		// Promotion is a faulted task nobody awaits, so it surfaces when the task is finalized.
-		for (var i = 0; i < 2; i++)
+		Pump.For(TimeSpan.FromSeconds(5));
+
+		// Surviving without ever being asked is a different defect from surviving because a claim was honored.
+		if (mode.Equals(ProbeSuppress, StringComparison.Ordinal) && Volatile.Read(ref claimed) == 0)
 		{
-			GC.Collect();
-			GC.WaitForPendingFinalizers();
+			Console.WriteLine("PROBE-NOTREPORTED the failure never reached a subscriber.");
+			return 4;
 		}
 
-		Pump.For(TimeSpan.FromMilliseconds(250));
+		Console.WriteLine(ProbeSurvived);
+		return 0;
+	}
+
+	/// <summary>Runs this executable again in probe mode and returns its exit code plus both output streams.</summary>
+	private static (int ExitCode, string Output) RunCrashProbeChild(string mode)
+	{
+		var path = Environment.ProcessPath
+			?? throw new InvalidOperationException("Environment.ProcessPath is unavailable, so the probe child cannot be started.");
+
+		using var process = Process.Start(new ProcessStartInfo(path, $"--crash-probe {mode}")
+		{
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			UseShellExecute = false,
+		}) ?? throw new InvalidOperationException("The probe child did not start.");
+
+		// Both streams read concurrently: a crashed runtime writes its exception and stack to stderr, and a full buffer would stall it.
+		var stdout = process.StandardOutput.ReadToEndAsync();
+		var stderr = process.StandardError.ReadToEndAsync();
+
+		if (!process.WaitForExit(TimeSpan.FromSeconds(90)))
+		{
+			process.Kill(entireProcessTree: true);
+			throw new InvalidOperationException($"The '{mode}' probe child did not exit within 90s.");
+		}
+
+		_ = Task.WhenAll(stdout, stderr).Wait(TimeSpan.FromSeconds(15));
+		return (process.ExitCode, stdout.Result + stderr.Result);
+	}
+
+	private static string Summarize(string probeOutput)
+	{
+		var text = probeOutput.ReplaceLineEndings(" ").Trim();
+		return text.Length <= 240 ? text : text[..240] + "…";
 	}
 
 	/// <summary>
@@ -218,6 +307,8 @@ internal static partial class Program
 	// is called from inside it. Same consequence as scenario 15 (the throw starts under user32), so the same boundary applies.
 	private static void ThrowingQueueSubscriberIsReported(IServiceProvider services, int delay)
 	{
+		// Claimed for the same reason as scenario 15: this scenario is about the boundary surviving a throwing subscriber, not about
+		// what an unclaimed report does.
 		var reported = new List<Win32UnhandledExceptionEventArgs>();
 		EventHandler<Win32UnhandledExceptionEventArgs> watch = (_, args) =>
 		{
@@ -225,6 +316,8 @@ internal static partial class Program
 			{
 				reported.Add(args);
 			}
+
+			args.Handled = true;
 		};
 
 		var queue = Win32MessageQueue.GetOrCreateForCurrentThread();
@@ -346,5 +439,55 @@ internal static partial class Program
 
 		window.Close();
 		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close after both phases");
+	}
+
+	// The log level for a failure raised by BlazorWebView.UnhandledException follows the outcome: Debug when a handler set Handled,
+	// Error otherwise. Captured at Debug with levels recorded, since a capture limited to Error records no lower entry.
+	private static void HandledFailureIsLoggedBelowError(IServiceProvider services, int delay)
+	{
+		const string Marker = "Win32BlazorWebViewAot harness handled failure probe";
+
+		var seen = new ConcurrentQueue<string>();
+		var scoped = new ServiceCollection();
+		scoped.AddWin32BlazorWebViewAot();
+		scoped.AddLogging(builder =>
+		{
+			builder.SetMinimumLevel(LogLevel.Debug);
+			builder.AddProvider(new CapturingLoggerProvider(seen, LogLevel.Debug, showLevel: true));
+		});
+
+		using var provider = scoped.BuildServiceProvider();
+		var window = OpenWindow(provider, delay);
+
+		EventHandler<BlazorWebViewUnhandledExceptionEventArgs> watch = (_, args) => args.Handled = true;
+		window.View.UnhandledException += watch;
+		try
+		{
+			var dispatcher = (Win32Dispatcher)window.View.Dispatcher;
+			dispatcher.ObserveUnawaited(window.View.Dispatcher.InvokeAsync(
+				() => throw new InvalidOperationException(Marker)));
+
+			WaitFor(
+				() => seen.Any(entry => entry.Contains(Marker, StringComparison.Ordinal)),
+				TimeSpan.FromSeconds(15),
+				"a failure marked handled to be logged");
+
+			var entries = seen.Where(entry => entry.Contains(Marker, StringComparison.Ordinal)).ToArray();
+			if (entries.Any(entry => !entry.StartsWith("Debug ", StringComparison.Ordinal)))
+			{
+				throw new InvalidOperationException(
+					$"A failure marked handled was logged above Debug: {string.Join(" | ", entries)}");
+			}
+
+			AcknowledgeExpectedReports(Marker);
+			s_notes.Add($"marked-handled failure logged as: {entries[0]}");
+		}
+		finally
+		{
+			window.View.UnhandledException -= watch;
+		}
+
+		window.Close();
+		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close after the log check");
 	}
 }

@@ -156,7 +156,7 @@ public partial class Win32Window
 	}
 
 	/// <summary>True while any mouse button is still down, read from the async key state.</summary>
-	private bool _hasButtonsPressed()
+	private bool HasButtonsPressed()
 	{
 		foreach (var virtualKey in new[] { VIRTUAL_KEY.VK_LBUTTON, VIRTUAL_KEY.VK_RBUTTON, VIRTUAL_KEY.VK_MBUTTON, VIRTUAL_KEY.VK_XBUTTON1, VIRTUAL_KEY.VK_XBUTTON2 })
 		{

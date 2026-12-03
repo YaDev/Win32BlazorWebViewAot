@@ -23,7 +23,7 @@
       stays off so a plain build never pays for packing — `dotnet pack` when a release is wanted.
     -->
     <PackageId>Win32BlazorWebViewAot</PackageId>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Authors>Yaser Aldubaisi</Authors>
     <Copyright>Copyright (c) 2026 Yaser Aldubaisi. Licensed under the MIT license.</Copyright>
     <!-- The repository carries the license text, so it ships inside the package; PackageLicenseFile and

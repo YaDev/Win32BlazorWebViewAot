@@ -62,6 +62,35 @@ public sealed class HostPageLocatorTests : IClassFixture<TempContentRoot>
 		Assert.EndsWith("index.html", hostPageFullPath, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// A host page named under a folder resolves inside that folder. Trying the bare file name first let any embedded root-level
+	/// <c>index.html</c> satisfy a request for <c>admin/index.html</c>, and the view then took its content root from a directory
+	/// nothing was ever published to.
+	/// </summary>
+	[Fact]
+	public void Resolve_NestedHostPage_ExistsOnlyAsARootFile_Fails()
+	{
+		using var embedded = new TempContentRoot();
+		embedded.WriteFile("index.html");
+
+		var ex = Assert.Throws<FileNotFoundException>(
+			() => HostPageLocator.Resolve("admin/index.html", _root.Path, new PhysicalFileProvider(embedded.Path)));
+
+		Assert.Contains("admin/index.html", ex.Message, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Resolve_NestedHostPage_EmbeddedUnderTheSamePath_Resolves()
+	{
+		using var embedded = new TempContentRoot();
+		embedded.WriteFile(Path.Combine("admin", "index.html"));
+
+		var (_, hostPageFullPath) = HostPageLocator.Resolve(
+			"admin/index.html", _root.Path, new PhysicalFileProvider(embedded.Path));
+
+		Assert.EndsWith(Path.Combine("admin", "index.html"), hostPageFullPath, StringComparison.Ordinal);
+	}
+
 	[Theory]
 	[InlineData("", "valid")]
 	[InlineData("   ", "valid")]

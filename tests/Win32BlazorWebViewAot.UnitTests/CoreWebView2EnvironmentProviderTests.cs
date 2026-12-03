@@ -102,6 +102,92 @@ public sealed class CoreWebView2EnvironmentProviderTests
 		Assert.Equal(1, attempts);
 	}
 
+	/// <summary>
+	/// The token passed to GetEnvironmentAsync ends one wait and never reaches the shared factory call, so stopping a wait does not
+	/// change what the other waiters receive.
+	/// </summary>
+	[Fact]
+	public async Task AWaitingViewCanStopWaitingWithoutCancellingTheSharedCreation()
+	{
+		var attempts = 0;
+		var creation = new TaskCompletionSource<IComObject<ICoreWebView2Environment>>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var provider = CreateProvider(() =>
+		{
+			attempts++;
+			return new ValueTask<IComObject<ICoreWebView2Environment>>(creation.Task);
+		});
+
+		using var cancellation = new CancellationTokenSource();
+		var waitingView = provider.GetEnvironmentAsync(cancellation.Token).AsTask();
+
+		Assert.Equal(1, attempts);
+
+		cancellation.Cancel();
+
+		// WaitAsync reports the stop as a cancellation; TaskCanceledException is the subclass it actually throws.
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingView.WaitAsync(TimeSpan.FromSeconds(5)));
+
+		var environment = new FakeEnvironment();
+		creation.SetResult(environment);
+
+		// The creation ran on and its result is still shared: one caller stopping does not change what the others receive.
+		Assert.True(ReferenceEquals(environment, await provider.GetEnvironmentAsync()));
+		Assert.Equal(1, attempts);
+	}
+
+	/// <summary>
+	/// With every waiter gone there is no catch block left for a failure that arrives later, and a cached failure would be handed to
+	/// every later caller for the rest of the process; an observation continuation reads it instead.
+	/// </summary>
+	[Fact]
+	public async Task ACreationThatFailsAfterEveryWaiterLeftIsStillForgotten()
+	{
+		var attempts = 0;
+		var creation = new TaskCompletionSource<IComObject<ICoreWebView2Environment>>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var provider = CreateProvider(() =>
+		{
+			attempts++;
+
+			return attempts == 1
+				? new ValueTask<IComObject<ICoreWebView2Environment>>(creation.Task)
+				: ValueTask.FromResult<IComObject<ICoreWebView2Environment>>(new FakeEnvironment());
+		});
+
+		using var cancellation = new CancellationTokenSource();
+		var waitingView = provider.GetEnvironmentAsync(cancellation.Token).AsTask();
+
+		cancellation.Cancel();
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingView.WaitAsync(TimeSpan.FromSeconds(5)));
+
+		creation.SetException(new InvalidOperationException("The WebView2 runtime is not available yet."));
+
+		// The failure is dropped by a continuation, so this waits for that rather than assuming an order of threads.
+		var retried = await RetryUntilCreationSucceedsAsync(provider);
+
+		Assert.NotNull(retried);
+		Assert.Equal(2, attempts);
+	}
+
+	private static async Task<IComObject<ICoreWebView2Environment>> RetryUntilCreationSucceedsAsync(
+		DefaultCoreWebView2EnvironmentProvider provider)
+	{
+		for (var attempt = 0; attempt < 100; attempt++)
+		{
+			try
+			{
+				// A cached failure throws here, so returning means the cache was emptied and a second creation ran.
+				return await provider.GetEnvironmentAsync();
+			}
+			catch (InvalidOperationException)
+			{
+			}
+
+			await Task.Delay(20);
+		}
+
+		throw new TimeoutException("The failed creation was still being handed to new callers.");
+	}
+
 	private static DefaultCoreWebView2EnvironmentProvider CreateProvider(Func<ValueTask<IComObject<ICoreWebView2Environment>>> create) =>
 		new(new ServiceCollection().BuildServiceProvider(), (_, _) => create());
 

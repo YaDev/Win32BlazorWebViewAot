@@ -403,6 +403,35 @@ internal static partial class Program
 					throw new InvalidOperationException("Icon set after Show() never reached WM_GETICON.");
 				}
 
+				// (f) what is installed has to be a live icon, and each install has to release the one it replaced. WM_SETICON keeps the
+				// pointer it was given until something replaces it: releasing early leaves dead handles in the caption, never releasing
+				// leaves GDI objects behind for the life of the process.
+				if (!IsLiveIcon(GetIcon(window, IconBig)) || !IsLiveIcon(GetIcon(window, IconSmall)))
+				{
+					throw new InvalidOperationException("A handle installed with WM_SETICON is not an icon Windows can read.");
+				}
+
+				// Windows frees an icon's GDI objects after the caption has painted without it, so every pass pumps: a count taken in one
+				// unpumped burst grows whatever happens to the handles.
+				var gdiBefore = GdiObjectCount();
+				for (var pass = 0; pass < 40; pass++)
+				{
+					window.Icon = iconA;
+					if (!IsLiveIcon(GetIcon(window, IconBig)) || !IsLiveIcon(GetIcon(window, IconSmall)))
+					{
+						throw new InvalidOperationException($"The icon swap at pass {pass} left a handle GetIconInfo rejects.");
+					}
+
+					Pump.For(TimeSpan.FromMilliseconds(25));
+				}
+
+				Pump.For(TimeSpan.FromMilliseconds(300));
+				var grew = GdiObjectCount() - gdiBefore;
+				if (grew > 12)
+				{
+					throw new InvalidOperationException($"40 icon swaps grew this process's GDI objects by {grew}.");
+				}
+
 				iconB.Dispose();
 
 				// Close both without quitting the thread (QuitOnDestroy off), then drain the posted WM_CLOSE here.
