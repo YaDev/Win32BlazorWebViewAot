@@ -20,7 +20,7 @@ using SET_WINDOW_POS_FLAGS = DirectN.SET_WINDOW_POS_FLAGS;
 namespace Win32BlazorWebViewAot.LifetimeTests;
 
 /// <summary>
-/// The lifetime harness: seventy-five scenarios driven against real windows and a real WebView2 runtime. A scenario fails
+/// The lifetime harness: seventy-six scenarios driven against real windows and a real WebView2 runtime. A scenario fails
 /// when it throws, when an exception reaches a view's unhandled-exception handler (that means something escaped, which is
 /// what would crash a real app), or when work that must finish never finishes.
 /// </summary>
@@ -208,6 +208,7 @@ internal static partial class Program
 			("73 Window members refuse a call from another thread", (sp, ms) => WindowMembersRefuseAForeignThread(sp, ms)),
 			("74 A failure marked handled is logged below Error", (sp, ms) => HandledFailureIsLoggedBelowError(sp, ms)),
 			("75 An unclaimed failure during teardown is reported without crashing", (sp, ms) => TeardownFailureIsReportedWithoutCrashing(sp, ms)),
+			("76 A nested host page serves its own folder", (sp, ms) => NestedHostPageServesItsOwnFolder(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),

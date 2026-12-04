@@ -18,9 +18,10 @@ using SET_WINDOW_POS_FLAGS = DirectN.SET_WINDOW_POS_FLAGS;
 namespace Win32BlazorWebViewAot.LifetimeTests;
 
 /// <summary>
-/// Scenarios 18, 20-22, 38, 40 and 44: WebView2 behaviour - scheme allow-lists, foreign navigations, environment ownership,
+/// Scenarios 18, 20-22, 38, 40, 44 and 76: WebView2 behaviour - scheme allow-lists, foreign navigations, environment ownership,
 /// root-component mounting, starting again after a start attempt failed, what a document from another origin may do to the
-/// interop bookkeeping, and whether a call that starts in JavaScript gets its answer back.
+/// interop bookkeeping, whether a call that starts in JavaScript gets its answer back, and which folder serves a host page
+/// stored inside the site root.
 /// Add new WebView2-behaviour scenarios here.
 /// </summary>
 internal static partial class Program
@@ -1300,4 +1301,112 @@ internal static partial class Program
 			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window whose auto-start failed to close");
 		}
 	}
+
+	// Scenario 76's layout: a host page inside the site root, one asset beside it, and a file with the same
+	// name at the site root. The two copies hold different text, so a request answered from the wrong folder
+	// shows up in the response body.
+	private const string NestedHostPage = @"wwwroot\admin\index.html";
+	private const string NestedTitle = "Win32BlazorWebViewAot nested host page";
+	private const string FolderProbeName = "scenario-76-folder-probe.txt";
+	private const string NestedFolderText = "served from admin";
+	private const string RootFolderText = "served from the content root";
+
+	/// <summary>
+	/// A window whose host page is stored inside the site root opens on that page. The first document request
+	/// carries no path, so it is served from the host page's path within the content root. While that path was
+	/// only a file name, a window pointed at <c>wwwroot/admin/index.html</c> opened on the file at the site root:
+	/// in development Microsoft's static web assets manifest is checked before any provider this library passes,
+	/// and in a publish the content inside the assembly is named by site path.
+	/// </summary>
+	private static void NestedHostPageServesItsOwnFolder(IServiceProvider services, int delay)
+	{
+		var window = new BorderlessBlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests")
+		{
+			QuitOnDestroy = false,
+		};
+
+		// No root components: this checks which folder serves a request, not the component channel. The
+		// unhandled-exception capture below is kept, because an exception that reaches the host still fails
+		// the scenario.
+		window.View.HostPage = NestedHostPage;
+		window.View.Services = services;
+		window.View.BlazorWebViewInitialized += (_, e) => s_lastWebView = e.WebView;
+		window.View.UnhandledException += (_, e) =>
+		{
+			s_fatal.Enqueue($"UnhandledException: {e.Exception.GetType().Name}: {e.Exception.Message}");
+			e.Handled = true;
+		};
+
+		window.Show();
+
+		var start = window.View.StartWebViewAsync();
+		WaitFor(() => start.IsCompleted, TimeSpan.FromSeconds(90), "the nested host page to start");
+		if (start.IsFaulted)
+		{
+			throw start.Exception!.GetBaseException();
+		}
+
+		try
+		{
+			var webView = RequireWebView();
+
+			// The document that opened first. A wrong content root shows up as the site root page's title.
+			string? title = null;
+			var opened = Stopwatch.StartNew();
+			while (!string.Equals(title = Evaluate(webView, "document.title"), NestedTitle, StringComparison.Ordinal)
+				&& opened.Elapsed < TimeSpan.FromSeconds(15))
+			{
+				Pump.For(TimeSpan.FromMilliseconds(200));
+			}
+
+			if (!string.Equals(title, NestedTitle, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException(
+					$"The window opened on '{title}' at {Evaluate(webView, "location.href")} instead of the nested page " +
+					$"'{NestedTitle}', so navigating to '/' did not serve '{NestedHostPage}'.");
+			}
+
+			// The same document requested by its full path from the site root. In a publish this is served
+			// from inside the assembly.
+			var nested = FetchProbe(webView, "admin/index.html", rangeHeader: null, includeBody: true);
+			if (!nested.StartsWith("200|", StringComparison.Ordinal) || !nested.Contains("nested-host-page-marker", StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException(
+					$"'admin/index.html' did not return the nested page's bytes. Expected status 200 and the " +
+					$"'nested-host-page-marker' element; got: {Head(nested)}");
+			}
+
+			// An asset beside the host page, requested by its full path. A different file with the same name
+			// exists at the site root.
+			var nestedAsset = FetchProbe(webView, "admin/" + FolderProbeName, rangeHeader: null, includeBody: true);
+			if (!nestedAsset.EndsWith("|" + NestedFolderText, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException(
+					$"'admin/{FolderProbeName}' returned '{Head(nestedAsset)}'; expected the copy beside the host page " +
+					$"('{NestedFolderText}').");
+			}
+
+			// A bare file name resolves at the site root, as it does for any web page.
+			var rootAsset = FetchProbe(webView, FolderProbeName, rangeHeader: null, includeBody: true);
+			if (!rootAsset.EndsWith("|" + RootFolderText, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException(
+					$"'{FolderProbeName}' returned '{Head(rootAsset)}'; a bare name should resolve at the site root " +
+					$"('{RootFolderText}'), not the host page's folder ('{NestedFolderText}').");
+			}
+
+			s_notes.Add(
+				$"nested host page: '/' opened wwwroot/admin/index.html; 'admin/{FolderProbeName}' served from that folder " +
+				$"and the bare name still resolved at the site root");
+		}
+		finally
+		{
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the nested-page window to close");
+		}
+	}
+
+	/// <summary>Shortens a response body so a failure message stays readable instead of logging a whole page.</summary>
+	private static string Head(string value) =>
+		value.Length <= 200 ? value : value[..200] + " […]";
 }
