@@ -80,6 +80,21 @@ public partial class Win32Window
 		ShowSystemMenu(screenPoint);
 	}
 
+	/// <summary>Enabled state of each system-menu item; true means enabled.</summary>
+	internal readonly record struct SystemMenuStates(bool Minimize, bool Maximize, bool Restore, bool Move, bool Size);
+
+	/// <summary>
+	/// Maps a window state to the system menu's item states. A maximized window can still be minimized but cannot be moved or
+	/// resized; a minimized window has nothing left to minimize and is restored instead.
+	/// </summary>
+	internal static SystemMenuStates ComputeSystemMenuStates(bool isMaximized, bool isMinimized) =>
+		new(
+			Minimize: !isMinimized,
+			Maximize: !isMaximized && !isMinimized,
+			Restore: isMaximized || isMinimized,
+			Move: !isMaximized,
+			Size: !isMaximized);
+
 	/// <summary>Shows the standard restore/move/size/close menu at a screen point.</summary>
 	public void ShowSystemMenu(POINT screenPoint)
 	{
@@ -89,13 +104,14 @@ public partial class Win32Window
 			return;
 		}
 
-		// The menu has to be re-laid-out for the current window state or "Maximize" stays enabled on a maximized window.
-		var isMaximized = (bool)Native.IsZoomed(Handle);
-		var isMinimized = (bool)Native.IsIconic(Handle);
+		// The menu has to be re-laid-out for the current window state or an item stays clickable after a maximize.
+		var states = ComputeSystemMenuStates((bool)Native.IsZoomed(Handle), (bool)Native.IsIconic(Handle));
 
-		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_MINIMIZE, isMaximized ? MENU_ITEM_FLAGS.MF_GRAYED : 0);
-		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_MAXIMIZE, isMaximized || isMinimized ? MENU_ITEM_FLAGS.MF_GRAYED : 0);
-		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_RESTORE, isMaximized || isMinimized ? 0 : MENU_ITEM_FLAGS.MF_GRAYED);
+		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_MINIMIZE, states.Minimize ? 0 : MENU_ITEM_FLAGS.MF_GRAYED);
+		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_MAXIMIZE, states.Maximize ? 0 : MENU_ITEM_FLAGS.MF_GRAYED);
+		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_RESTORE, states.Restore ? 0 : MENU_ITEM_FLAGS.MF_GRAYED);
+		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_MOVE, states.Move ? 0 : MENU_ITEM_FLAGS.MF_GRAYED);
+		_ = Native.EnableMenuItem(menu, ExtraWindowMessages.SC_SIZE, states.Size ? 0 : MENU_ITEM_FLAGS.MF_GRAYED);
 
 		var command = Native.TrackPopupMenuEx(
 			menu,
@@ -177,16 +193,16 @@ public partial class Win32Window
 		// The stored limits are DIP, so they are converted for the display this window is on now — a limit set at 100 % still means the
 		// same size after a move to 150 %.
 		info.ptMinTrackSize.x = ResolveMinimumTrackSize(
-			WindowDpiHelper.LimitToPixels(_minWidthDip, Dpi), info.ptMinTrackSize.x, minimumWidth);
+			WindowDpiHelper.LimitToPixels(MinWidthDip, Dpi), info.ptMinTrackSize.x, minimumWidth);
 		info.ptMinTrackSize.y = ResolveMinimumTrackSize(
-			WindowDpiHelper.LimitToPixels(_minHeightDip, Dpi), info.ptMinTrackSize.y, minimumHeight);
+			WindowDpiHelper.LimitToPixels(MinHeightDip, Dpi), info.ptMinTrackSize.y, minimumHeight);
 
-		if (WindowDpiHelper.LimitToPixels(_maxWidthDip, Dpi) is { } maxWidth)
+		if (WindowDpiHelper.LimitToPixels(MaxWidthDip, Dpi) is { } maxWidth)
 		{
 			info.ptMaxTrackSize.x = maxWidth;
 		}
 
-		if (WindowDpiHelper.LimitToPixels(_maxHeightDip, Dpi) is { } maxHeight)
+		if (WindowDpiHelper.LimitToPixels(MaxHeightDip, Dpi) is { } maxHeight)
 		{
 			info.ptMaxTrackSize.y = maxHeight;
 		}

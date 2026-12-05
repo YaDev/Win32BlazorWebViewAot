@@ -90,14 +90,19 @@ internal static class WindowDpiHelper
 	public static double PixelToDip(int pixels, uint dpi) => pixels * (double)BaseDpi / dpi;
 
 	/// <summary>
-	/// The pixel value of a stored limit at <paramref name="dpi"/>, or <see langword="null"/> for an axis with no limit. Rounds to the
-	/// nearest pixel rather than up: this is a number an application wrote down, so one added by rounding would bound the window with a
-	/// size nobody asked for. A DPI of zero — a window that has none yet — reads as <see cref="BaseDpi"/>.
+	/// The pixel value of a length written in DIP at <paramref name="dpi"/> — the one rounding rule for every
+	/// such conversion here. It rounds to the nearest pixel rather than up: these are numbers an application
+	/// wrote down, and a pixel added by rounding would give the window a size nobody asked for. A DPI of zero
+	/// reads as <see cref="BaseDpi"/>.
+	/// </summary>
+	public static int RoundDipToPixels(double dip, uint dpi) =>
+		(int)Math.Round(dip * (dpi == 0 ? BaseDpi : dpi) / BaseDpi, MidpointRounding.AwayFromZero);
+
+	/// <summary>
+	/// The pixel value of a stored limit at <paramref name="dpi"/>, or <see langword="null"/> for an axis with no limit.
 	/// </summary>
 	public static int? LimitToPixels(double? dip, uint dpi) =>
-		dip is null
-			? null
-			: (int)Math.Round(dip.Value * (dpi == 0 ? BaseDpi : dpi) / BaseDpi, MidpointRounding.AwayFromZero);
+		dip is null ? null : RoundDipToPixels(dip.Value, dpi);
 
 	/// <summary>
 	/// The resize border to use for hit-testing: the configured DIP value, raised to the
