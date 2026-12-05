@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8" />
+	<title>Win32BlazorWebViewAot nested host page</title>
+	<base href="/" />
+</head>
+
+<body>
+	<!--
+		Scenario 76's document, at wwwroot/admin/index.html. The view serves the site root (wwwroot) and names
+		this page by its path inside it. Naming it by the bare file name instead resolves that name at the site
+		root, so wwwroot/index.html is served; the title and the marker below tell the two documents apart.
+
+		No components are mounted and _framework/blazor.webview.js is not loaded: only static file serving is
+		under test here.
+	-->
+	<div id="app">
+		<div id="nested-host-page-marker">nested</div>
+	</div>
+</body>
+
+</html>

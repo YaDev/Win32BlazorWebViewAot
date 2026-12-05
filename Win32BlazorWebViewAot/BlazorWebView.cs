@@ -379,12 +379,14 @@ public class BlazorWebView : IAsyncDisposable
 		// answers, so the order matters and the provider is built once for both uses.
 		var embeddedContent = EmbeddedContent.Create(EmbeddedContentAssembly, EmbeddedContentBaseFolder);
 
-		// The host page always sits at the root of its content directory; there is no known case where it does not.
 		// The base folder comes from the provider: it maps a page path onto a path inside the assembly.
 		var (_, hostPageFullPath) = HostPageLocator.Resolve(
 			HostPage, AppContext.BaseDirectory, embeddedContent, EmbeddedContentBaseFolder);
-		var contentRootDir = Path.GetDirectoryName(hostPageFullPath)!;
-		var hostPageRelativePath = Path.GetRelativePath(contentRootDir, hostPageFullPath);
+
+		// Content on disk and content inside the assembly share one root, so the host page is named by its path
+		// from that root; both sources then return the same file for it. See HostPageLocator.ResolveContentRoot.
+		var (contentRootDir, hostPageRelativePath) = HostPageLocator.ResolveContentRoot(
+			hostPageFullPath, AppContext.BaseDirectory, EmbeddedContentBaseFolder);
 
 		_logger.CreatingFileProvider(contentRootDir, hostPageRelativePath);
 
@@ -428,7 +430,9 @@ public class BlazorWebView : IAsyncDisposable
 	/// <paramref name="contentRootDir"/>. Override to serve content from elsewhere; combine with a
 	/// <see cref="CompositeFileProvider"/> to keep either source.
 	/// </summary>
-	/// <param name="contentRootDir">Directory all asset paths are relative to, typically the host page's folder.</param>
+	/// <param name="contentRootDir">Directory all asset paths are relative to. It is the site root — the folder
+	/// named by <see cref="EmbeddedContentBaseFolder"/> beside the executable — when the host page is inside it,
+	/// and otherwise the folder holding the host page.</param>
 	public virtual IFileProvider CreateFileProvider(string contentRootDir)
 	{
 		var embedded = EmbeddedContent.Create(EmbeddedContentAssembly, EmbeddedContentBaseFolder);
@@ -436,6 +440,20 @@ public class BlazorWebView : IAsyncDisposable
 		// In development the content is not copied next to the executable; Microsoft's static-content provider serves it.
 		IFileProvider disk = Directory.Exists(contentRootDir) ? new PhysicalFileProvider(contentRootDir) : new NullFileProvider();
 
+		return ComposeContentProvider(embedded, disk);
+	}
+
+	/// <summary>
+	/// Builds the provider that serves each request: content inside the assembly first, then files on disk. Both
+	/// are rooted at the same site root, so one path returns the same file from either source.
+	/// </summary>
+	/// <param name="embedded">Content compiled into the assembly, or <see langword="null"/> when it has none.</param>
+	/// <param name="disk">Files beside the executable, or a provider that returns no files.</param>
+	/// <remarks>
+	/// Internal so unit tests can check this together with host-page resolution without creating a window or a browser.
+	/// </remarks>
+	internal static IFileProvider ComposeContentProvider(IFileProvider? embedded, IFileProvider disk)
+	{
 		return embedded switch
 		{
 			null => disk,
