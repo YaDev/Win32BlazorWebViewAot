@@ -71,6 +71,12 @@ public partial class Win32Window
 	/// </summary>
 	internal unsafe LRESULT DispatchMessage(uint message, WPARAM wParam, LPARAM lParam)
 	{
+		// A registered id exists only at run time, so neither private message can be a case label; both are matched here.
+		if (PrivateMessages.IsMine(message))
+		{
+			return HandlePrivateMessage(message, lParam);
+		}
+
 		switch (message)
 		{
 			case MessageDecoder.WM_CREATE:
@@ -87,23 +93,6 @@ public partial class Win32Window
 				// until a frame change forces a non-client recalculation — observed as a title bar that shows at startup and
 				// only vanishes after minimize/restore — the same SetWindowPos(SWP_FRAMECHANGED) Microsoft's custom-frame samples use.
 				WindowStyles.ApplyFrameChange(Handle);
-				return 0;
-
-			// Posted at the end of the constructor, so this is the first message that runs with every constructor for the
-			// object finished. A window torn down before its first pump never gets here (Windows discards messages queued to a
-			// destroyed HWND); the disposal check covers the paths where the wrapper died while the HWND outlived it.
-			case ExtraWindowMessages.WM_CONSTRUCTED:
-				if (!_isDisposed)
-				{
-					OnConstructed();
-				}
-
-				return 0;
-
-			// The other half of a Dispose that was called from a foreign thread: it arrives here, on the thread this window
-			// belongs to, where destroying it actually works. A second disposal (or one racing a close) finds the wrapper dead.
-			case ExtraWindowMessages.WM_DISPOSE_REQUESTED:
-				DisposeCore();
 				return 0;
 
 			case MessageDecoder.WM_SIZE:
@@ -257,6 +246,52 @@ public partial class Win32Window
 				return Native.DefWindowProcW(Handle, message, wParam, lParam);
 		}
 	}
+
+	/// <summary>
+	/// Answers the two messages this library posts to its own windows. A post that did not come from this window is dropped
+	/// here, because answering one would re-run construction work or destroy the window.
+	/// </summary>
+	private LRESULT HandlePrivateMessage(uint message, LPARAM lParam)
+	{
+		if (message == PrivateMessages.Constructed)
+		{
+			// Posted at the end of the constructor, so this is the first message that runs with every constructor for the object
+			// finished. A window torn down before its first pump never gets here (Windows discards messages queued to a destroyed
+			// HWND); the disposal check covers the paths where the wrapper died while the HWND outlived it.
+			if (!_isDisposed && ShouldRaiseConstructed(_constructedRaised))
+			{
+				_constructedRaised = true;
+				OnConstructed();
+			}
+
+			return 0;
+		}
+
+		// The other half of a Dispose that was called from a foreign thread: it arrives here, on the thread this window belongs
+		// to, where destroying it actually works. A token that does not match names no window this one owns.
+		if (DisposeTokenMatches(_disposeToken.Value, unchecked((uint)lParam.Value)))
+		{
+			DisposeCore();
+		}
+
+		return 0;
+	}
+
+	/// <summary>
+	/// A number naming one window's dispose request. The registered id is public knowledge — any process can read it out of
+	/// this executable — so the id alone says only that something was posted; the token in <c>lParam</c> names the window.
+	/// </summary>
+	/// <param name="Value">The value carried in <c>lParam</c>; never zero.</param>
+	internal readonly record struct DisposeToken(uint Value);
+
+	/// <summary>Draws a token for one window. Zero is left out, because that is what an unset <c>lParam</c> carries.</summary>
+	internal static uint NewDisposeToken() => unchecked((uint)Random.Shared.Next(1, int.MaxValue));
+
+	/// <summary>True when <paramref name="received"/> names the window expecting it. Zero never does.</summary>
+	internal static bool DisposeTokenMatches(uint expected, uint received) => received != 0 && received == expected;
+
+	/// <summary>True while the constructed message still has to raise <see cref="OnConstructed"/>.</summary>
+	internal static bool ShouldRaiseConstructed(bool alreadyRaised) => !alreadyRaised;
 
 	/// <summary>Converts a screen point to this window's client coordinates.</summary>
 	protected POINT ScreenToClient(POINT screenPoint)

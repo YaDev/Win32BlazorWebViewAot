@@ -70,6 +70,12 @@ public partial class Win32Window : IDisposable
 
 	private bool _isDisposed;
 
+	// Set when the constructed message has already raised OnConstructed, so a second arrival changes nothing.
+	private bool _constructedRaised;
+
+	// Names this window in the dispose request it posts to itself; see DisposeTokenMatches.
+	private readonly DisposeToken _disposeToken = new(NewDisposeToken());
+
 	/// <summary>Creates a window. Nothing is sent to the message loop until <see cref="Show"/> or <see cref="Run"/>.</summary>
 	/// <param name="title">The caption (taskbar text and Alt+Tab label).</param>
 	/// <param name="style">
@@ -147,10 +153,15 @@ public partial class Win32Window : IDisposable
 		Dpi = WindowDpiHelper.GetWindowDpi(Handle);
 		ApplyCornerPreference();
 
+		// Registered ids are resolved here rather than on first dispatch: a failure to register one is a window that cannot be
+		// built safely, and the constructor is where that belongs instead of inside the window procedure.
+		_ = PrivateMessages.Constructed;
+		_ = PrivateMessages.DisposeRequested;
+
 		// Posting — not calling — is the whole point: no loop can retrieve a posted message until this thread pumps, by which
 		// time every constructor for the object has returned. See OnConstructed. If PostMessageW fails (window destruction or
 		// resource exhaustion) the hook simply does not run; there is no logger in hand this early to say so.
-		_ = Native.PostMessageW(Handle, ExtraWindowMessages.WM_CONSTRUCTED);
+		_ = Native.PostMessageW(Handle, PrivateMessages.Constructed);
 	}
 
 	private const int CW_USEDEFAULT = unchecked((int)0x80000000);
@@ -498,7 +509,8 @@ public partial class Win32Window : IDisposable
 			// Posted, not sent: a SendMessage from here would run the window procedure on this thread's call stack while it
 			// belongs to another. If the post fails the owning thread is gone or the HWND already destroyed, and there is
 			// nothing left to hand over.
-			if (Native.PostMessageW(Handle, ExtraWindowMessages.WM_DISPOSE_REQUESTED))
+			// The token travels in lParam: the id says this library posted something, the token names which window it was for.
+			if (Native.PostMessageW(Handle, PrivateMessages.DisposeRequested, default, new LPARAM(unchecked((nint)_disposeToken.Value))))
 			{
 				return;
 			}
