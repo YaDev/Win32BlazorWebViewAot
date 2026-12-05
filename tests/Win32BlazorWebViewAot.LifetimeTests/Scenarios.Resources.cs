@@ -461,6 +461,66 @@ internal static partial class Program
 	}
 
 	/// <summary>
+	/// A response prepared on a pool thread must still be able to answer. The event args arrive as a COM
+	/// wrapper, and its reference outlives the request callback only while somebody holds it, so this forces
+	/// full collections with finalizers between the deferral and the pump turn that answers: an answer that
+	/// let go of its reference when the callback returned could not come back.
+	/// </summary>
+	private static void DeferredAnswerSurvivesCollection(IServiceProvider services, int delay)
+	{
+		// Above the library's 1 MiB threshold, so this response is answered through a deferral. Text of a
+		// known length keeps the byte count readable: the probe measures what the page decoded, and
+		// arbitrary bytes would not survive that as the same number of characters.
+		const int PayloadBytes = 2 * 1024 * 1024;
+		var block = new string(Enumerable.Range(0, 32).Select(i => (char)('a' + (i % 26))).ToArray());
+		var body = string.Concat(Enumerable.Repeat(block, PayloadBytes / block.Length));
+		var path = WriteServedAsset("deferred-collect-probe.txt", Encoding.UTF8.GetBytes(body));
+
+		var window = OpenWindow(services, delay);
+		try
+		{
+			var webView = RequireWebView();
+			StartFetchProbe(webView, "deferred-collect-probe.txt", rangeHeader: null);
+
+			// Pumping in slices with a collection after each one puts a full gen-2 collect and finalizer pass inside the deferral.
+			var collections = 0;
+			var outcome = "PENDING";
+			WaitFor(
+				() =>
+				{
+					Pump.For(TimeSpan.FromMilliseconds(5));
+					GC.Collect(2, GCCollectionMode.Forced, true);
+					GC.WaitForPendingFinalizers();
+					collections++;
+					outcome = Evaluate(webView, $"window['{FetchProbeSlot}']") ?? "PENDING";
+					return outcome != "PENDING";
+				},
+				TimeSpan.FromSeconds(60),
+				"the deferred fetch to settle");
+
+			if (outcome.StartsWith("REJECT", StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException($"The page could not fetch the deferred asset: {outcome}");
+			}
+
+			var expected = $"200|-|bytes|{PayloadBytes}";
+			if (outcome != expected)
+			{
+				throw new InvalidOperationException(
+					$"A deferred answer collected {collections} times before settling came back as '{outcome}' instead of '{expected}'.");
+			}
+
+			s_notes.Add($"deferred answer intact after {collections} forced collections: {outcome}");
+		}
+		finally
+		{
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+			DeleteServedAsset(path);
+		}
+	}
+
+	/// <summary>
 	/// The site root these scenarios created for a probe, or <see langword="null"/> when the build already had one. A publish embeds
 	/// its content and leaves the folder out, so the probe helpers make it themselves and hand it back afterwards.
 	/// </summary>
@@ -514,16 +574,20 @@ internal static partial class Program
 		s_lastWebView ?? throw new InvalidOperationException("No browser was handed to BlazorWebViewInitialized, so there is no page to run script in.");
 
 	/// <summary>
-	/// Fetches one URL from the live page and reports what came back as <c>status|Content-Range|Accept-Ranges|length[|body]</c>. The
-	/// answer is parked on a window property and read back, because script results settle after this thread has pumped.
+	/// The window property a fetch probe parks its answer on, so the result can be read back after this thread has pumped.
 	/// </summary>
-	private static string FetchProbe(
+	private const string FetchProbeSlot = "__win32aot_fetch_probe";
+
+	/// <summary>
+	/// Starts one fetch in the live page without waiting for it, so a scenario can pump slices or force collections while the
+	/// response is still on its way. <see cref="AwaitFetchProbe"/> reads the outcome of the pass this started.
+	/// </summary>
+	private static void StartFetchProbe(
 		DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> webView,
 		string name,
 		string? rangeHeader,
 		bool includeBody = false)
 	{
-		const string Slot = "__win32aot_fetch_probe";
 		var headers = rangeHeader is null ? string.Empty : $", headers: {{ 'Range': '{rangeHeader}' }}";
 		var report = includeBody
 			? "[r.status, r.headers.get('Content-Range') || '-', r.headers.get('Accept-Ranges') || '-', t.length, t].join('|')"
@@ -531,13 +595,22 @@ internal static partial class Program
 
 		_ = Evaluate(
 			webView,
-			$"window['{Slot}'] = 'PENDING'; fetch('{name}', {{ cache: 'no-store'{headers} }}) "
-			+ $".then(r => r.text().then(t => window['{Slot}'] = {report}), e => window['{Slot}'] = 'REJECT ' + String(e));",
+			$"window['{FetchProbeSlot}'] = 'PENDING'; fetch('{name}', {{ cache: 'no-store'{headers} }}) "
+			+ $".then(r => r.text().then(t => window['{FetchProbeSlot}'] = {report}), "
+			+ $"e => window['{FetchProbeSlot}'] = 'REJECT ' + String(e));",
 			seconds: 30);
+	}
 
+	/// <summary>
+	/// Waits for the fetch probe this thread started and reports what came back as
+	/// <c>status|Content-Range|Accept-Ranges|length</c>, plus the body when that probe asked for one.
+	/// </summary>
+	private static string AwaitFetchProbe(string name)
+	{
+		var webView = RequireWebView();
 		string? outcome = null;
 		WaitFor(
-			() => (outcome = Evaluate(webView, $"window['{Slot}']")) is not null && outcome != "PENDING",
+			() => (outcome = Evaluate(webView, $"window['{FetchProbeSlot}']")) is not null && outcome != "PENDING",
 			TimeSpan.FromSeconds(60),
 			$"the page's fetch of '{name}' to settle");
 
@@ -547,6 +620,21 @@ internal static partial class Program
 		}
 
 		return outcome;
+	}
+
+	/// <summary>
+	/// Fetches one URL from the live page and reports what came back as
+	/// <c>status|Content-Range|Accept-Ranges|length[|body]</c>. The answer is parked on a window
+	/// property and read back, because script results settle after this thread has pumped.
+	/// </summary>
+	private static string FetchProbe(
+		DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> webView,
+		string name,
+		string? rangeHeader,
+		bool includeBody = false)
+	{
+		StartFetchProbe(webView, name, rangeHeader, includeBody);
+		return AwaitFetchProbe(name);
 	}
 
 }

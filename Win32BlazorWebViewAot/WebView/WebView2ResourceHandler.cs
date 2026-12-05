@@ -71,13 +71,22 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 		// off this call would be a COM call on an object the browser is free to have released.
 		var plan = PlanContent(content, statusCode, statusMessage, headers, TryReadRangeHeader(request));
 
+		// The marshaller gives this callback a reference of its own that nobody else releases, so taking it
+		// over here is what fixes when the browser's object comes back. A wrapper made from an interface already
+		// held adds no reference, so releasing it cannot take one too many.
+		var args = new ComObject<ICoreWebView2WebResourceRequestedEventArgs>(eventArgs);
+
 		if (plan.Defer && _dispatcher is { } dispatcher)
 		{
-			ServeDeferred(eventArgs, content, plan, requestUri, dispatcher);
+			// The answer lands later, so the reference travels with it and ends when the deferral does.
+			ServeDeferred(args, content, plan, requestUri, dispatcher);
 			return;
 		}
 
-		WriteResponse(eventArgs, CopyRange(content, plan.Start, plan.Length), plan, requestUri);
+		using (args)
+		{
+			WriteResponse(args, CopyRange(content, plan.Start, plan.Length), plan, requestUri);
+		}
 	}
 
 	/// <summary>
@@ -288,10 +297,10 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 
 	/// <summary>
 	/// Writes the response for the browser. The stream handed over stays owned by the wrapper around it: the browser seeks and
-	/// rewinds that stream, so there is no point at which this code could release it.
+	/// rewinds that stream, so there is no point at which this code could release it. The caller owns the event args.
 	/// </summary>
 	private void WriteResponse(
-		ICoreWebView2WebResourceRequestedEventArgs eventArgs,
+		IComObject<ICoreWebView2WebResourceRequestedEventArgs> eventArgs,
 		Stream served,
 		ContentServingPlan plan,
 		string? requestUri)
@@ -306,15 +315,16 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 		_environment.Object.CreateWebResourceResponse(contentStream, plan.StatusCode, reasonPhrase, headersValue, out var responseNative).ThrowOnError();
 
 		using var response = new ComObject<ICoreWebView2WebResourceResponse>(responseNative);
-		eventArgs.put_Response(response.Object).ThrowOnError();
+		eventArgs.Object.put_Response(response.Object).ThrowOnError();
 	}
 
 	/// <summary>
 	/// Starts the off-thread answer for a large asset. Completing this callback without a deferral ends it, so the browser falls
-	/// back to its own handling of a request that has no other source.
+	/// back to its own handling of a request that has no other source. Takes over the event args, releasing
+	/// them here or handing them to the answer.
 	/// </summary>
 	private void ServeDeferred(
-		ICoreWebView2WebResourceRequestedEventArgs eventArgs,
+		IComObject<ICoreWebView2WebResourceRequestedEventArgs> eventArgs,
 		Stream content,
 		ContentServingPlan plan,
 		string? requestUri,
@@ -329,6 +339,7 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 		{
 			// GetDeferral returns null only while the browser is shutting down, when there is no target left to answer.
 			content.Dispose();
+			eventArgs.Dispose();
 			_logger.ResponseDeferralFailed(exception, requestUri);
 			return;
 		}
@@ -336,6 +347,7 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 		if (deferral is null)
 		{
 			content.Dispose();
+			eventArgs.Dispose();
 			_logger.ResponseDeferralMissing(requestUri);
 			return;
 		}
@@ -345,11 +357,12 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 
 	/// <summary>
 	/// Copies the slice on a pool thread, then answers and completes the deferral on this app's UI thread — both are COM work on an
-	/// apartment-affine object. Nothing escapes: a browser or a queue that disappears mid-copy has nobody left to notify, and a faulted
-	/// task nobody holds would stay silent anyway.
+	/// apartment-affine object. Holds the event args for exactly that span and releases them with the deferral,
+	/// so the browser's request object is not waiting on a finalizer. Nothing escapes: a browser or a queue that
+	/// disappears mid-copy has nobody left to notify, and a faulted task nobody holds would stay silent anyway.
 	/// </summary>
 	private async Task ServeDeferredAsync(
-		ICoreWebView2WebResourceRequestedEventArgs eventArgs,
+		IComObject<ICoreWebView2WebResourceRequestedEventArgs> eventArgs,
 		Stream content,
 		ContentServingPlan plan,
 		string? requestUri,
@@ -398,6 +411,7 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 		finally
 		{
 			deferral.Dispose();
+			eventArgs.Dispose();
 		}
 	}
 
