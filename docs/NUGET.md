@@ -1,6 +1,6 @@
 # Win32BlazorWebViewAot
 
-Hybrid Blazor/Web Windows apps that run under Native AOT.
+Hybrid Blazor/Web apps and windows that run under Native AOT.
 
 The package puts a web page — Razor components, plain HTML and JavaScript, React, or Vue — inside a native Win32 window, with direct calls
 between the page and C#. It contains the window classes, the web view host, and the MSBuild assets an application imports. Dependencies are
