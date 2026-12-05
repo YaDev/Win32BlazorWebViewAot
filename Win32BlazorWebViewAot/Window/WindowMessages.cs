@@ -36,6 +36,8 @@ internal static class ExtraWindowMessages
 	public const uint WM_NCMOUSELEAVE = 0x02A2;
 
 	// System-menu commands (user32 SC_*). DirectNAot does not project them; these are stable ABI values.
+	public const uint SC_SIZE = 0xF000;
+	public const uint SC_MOVE = 0xF010;
 	public const uint SC_CLOSE = 0xF060;
 	public const uint SC_MINIMIZE = 0xF020;
 	public const uint SC_MAXIMIZE = 0xF030;

@@ -540,6 +540,85 @@ internal static partial class Program
 		}
 	}
 
+	private const uint WmSysCommand = 0x0112;
+	private const uint ScMinimize = 0xF020;
+
+	/// <summary>
+	/// Regression: the system menu grayed Minimize while the window was maximized and left Move and Size alone, so a borderless
+	/// window offered the opposite of what native Windows offers — this menu is the only way to reach those commands there. Each
+	/// state is reached by a real transition, and the item matrix is checked against the state Windows reports at that moment.
+	/// The last step posts the Minimize command on a maximized window: the item the old code grayed has to work.
+	/// </summary>
+	private static void SystemMenuMatchesWindowState(IServiceProvider services, int delay)
+	{
+		using var window = new Win32Window("Win32BlazorWebViewAot.SystemMenu") { QuitOnDestroy = false };
+
+		window.Show();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		AssertSystemMenuStates(window, "normal", minimize: true, maximize: true, restore: false, move: true, size: true);
+
+		// Minimized from a normal window, so the iconic state is the only one set and Move/Size stay reachable.
+		window.Minimize();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		if (!Functions.IsIconic(window.Handle))
+		{
+			throw new InvalidOperationException("Minimize() left the window on screen, so its menu state cannot be judged.");
+		}
+
+		AssertSystemMenuStates(window, "minimized", minimize: false, maximize: false, restore: true, move: true, size: true);
+
+		window.Restore();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		if (Functions.IsIconic(window.Handle))
+		{
+			throw new InvalidOperationException("Restore() left the window minimized.");
+		}
+
+		AssertSystemMenuStates(window, "restored", minimize: true, maximize: true, restore: false, move: true, size: true);
+
+		window.Maximize();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		if (!window.IsMaximized)
+		{
+			throw new InvalidOperationException("Maximize() left the window unzoomed, so its menu state cannot be judged.");
+		}
+
+		AssertSystemMenuStates(window, "maximized", minimize: true, maximize: false, restore: true, move: false, size: false);
+
+		// The command behind the Minimize item, sent the way the menu sends it (WM_SYSCOMMAND after TrackPopupMenuEx).
+		_ = PostMessageW(window.Handle, WmSysCommand, (IntPtr)ScMinimize, 0);
+		Pump.For(TimeSpan.FromMilliseconds(300));
+		if (!Functions.IsIconic(window.Handle))
+		{
+			throw new InvalidOperationException(
+				"SC_MINIMIZE did nothing on a maximized window, so the menu item enabled for that state has no effect.");
+		}
+	}
+
+	/// <summary>
+	/// Compares the menu matrix computed from the live window flags with the expected row. Reading the flags here rather than
+	/// passing them in is the point: a wrong read would gray the wrong item even though the rule itself is right.
+	/// </summary>
+	private static void AssertSystemMenuStates(
+		Win32Window window,
+		string state,
+		bool minimize,
+		bool maximize,
+		bool restore,
+		bool move,
+		bool size)
+	{
+		var states = Win32Window.ComputeSystemMenuStates(window.IsMaximized, Functions.IsIconic(window.Handle));
+		if (states.Minimize != minimize || states.Maximize != maximize
+			|| states.Restore != restore || states.Move != move || states.Size != size)
+		{
+			throw new InvalidOperationException(
+				$"The system menu for a {state} window enables Minimize={states.Minimize}, Maximize={states.Maximize}, " +
+				$"Restore={states.Restore}, Move={states.Move}, Size={states.Size}; expected " +
+				$"Minimize={minimize}, Maximize={maximize}, Restore={restore}, Move={move}, Size={size}.");
+		}
+	}
+
 	/// <summary>MAKELPARAM: x in the low word, y in the high word, sign-extended into a native <c>LPARAM</c>.</summary>
 	private static nint MakeLParam(POINT point) => unchecked(((nint)(uint)(ushort)point.y << 16) | (ushort)point.x);
 
