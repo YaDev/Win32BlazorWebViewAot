@@ -48,6 +48,50 @@ internal static class HostPageLocator
 	}
 
 	/// <summary>
+	/// Chooses the folder content is served from (the site root) and the host page's path inside it. When the
+	/// host page is inside the base folder beside the executable (<c>wwwroot</c> by default), that folder is the
+	/// site root; otherwise the site root is the folder holding the page. Inside a site root the page is named
+	/// by its whole path from that folder, so <c>wwwroot/admin/index.html</c> is served as
+	/// <c>admin/index.html</c>.
+	/// </summary>
+	/// <remarks>
+	/// Microsoft's <c>WebViewManager</c> looks up each path in the static web assets manifest before it consults
+	/// a provider, and that manifest lists files by their path under the base folder. The first document request
+	/// carries no path of its own, so rooting content at a nested page's folder returns the file stored at the
+	/// site root.
+	/// </remarks>
+	/// <param name="hostPageFullPath">The resolved host page, as <see cref="Resolve"/> returns it.</param>
+	/// <param name="appRootDir">The directory content was published next to (<see cref="AppContext.BaseDirectory"/>).</param>
+	/// <param name="embeddedBaseFolder">The folder under the application root that contains the site's files.</param>
+	/// <returns>The directory to serve, and the host page's path inside it using '/' separators.</returns>
+	public static (string ContentRootDir, string HostPageRelativePath) ResolveContentRoot(
+		string hostPageFullPath,
+		string appRootDir,
+		string embeddedBaseFolder = EmbeddedContent.DefaultBaseFolder)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(hostPageFullPath);
+		ArgumentException.ThrowIfNullOrWhiteSpace(appRootDir);
+
+		var page = Path.GetFullPath(hostPageFullPath);
+
+		// With no base folder there is no site root, so the content root is just the folder holding the page.
+		if (!string.IsNullOrWhiteSpace(embeddedBaseFolder))
+		{
+			var siteRoot = Path.GetFullPath(Path.Combine(appRootDir, embeddedBaseFolder));
+
+			// The trailing separator also excludes the site root itself. Inside it, the page is named by its
+			// whole path from that folder.
+			if (page.StartsWith(siteRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+			{
+				return (siteRoot, Path.GetRelativePath(siteRoot, page).Replace('\\', '/'));
+			}
+		}
+
+		var contentRootDir = Path.GetDirectoryName(page)!;
+		return (contentRootDir, Path.GetFileName(page));
+	}
+
+	/// <summary>
 	/// Looks for the host page in embedded content. The provider is rooted at <paramref name="embeddedBaseFolder"/>, so a page at
 	/// <c>wwwroot/index.html</c> on disk is <c>index.html</c> inside it. Candidates run from the most specific path to that mapped
 	/// one, so a page named under a folder is not matched by a same-named file at the provider's root — a match there would set the

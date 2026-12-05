@@ -100,4 +100,82 @@ public sealed class HostPageLocatorTests : IClassFixture<TempContentRoot>
 		Assert.Throws<ArgumentException>(() => HostPageLocator.Resolve(
 			hostPage == "valid" ? _root.Path : hostPage,
 			appRootDir == "valid" ? _root.Path : appRootDir));
+
+	/// <summary>
+	/// A page inside the site root uses that root as its content root and is named by its path inside it — the same
+	/// naming the embedded content and the development static-web-assets manifest use. Rooting at the page's own
+	/// folder instead returned the file at the site root for the first document request.
+	/// </summary>
+	[Theory]
+	[InlineData("wwwroot", @"admin\index.html", "admin/index.html")]
+	[InlineData("wwwroot", @"a\b\page.html", "a/b/page.html")]
+	[InlineData("wwwroot", "index.html", "index.html")]
+	[InlineData("assets", @"admin\index.html", "admin/index.html")]
+	public void ResolveContentRoot_PageBelowTheSiteRoot_KeepsThatRoot(string baseFolder, string pageBelowRoot, string expectedRelative)
+	{
+		var full = Path.Combine(_root.Path, baseFolder, pageBelowRoot);
+
+		var (contentRootDir, hostPageRelativePath) = HostPageLocator.ResolveContentRoot(full, _root.Path, baseFolder);
+
+		Assert.Equal(Path.GetFullPath(Path.Combine(_root.Path, baseFolder)), contentRootDir);
+		Assert.Equal(expectedRelative, hostPageRelativePath);
+	}
+
+	/// <summary>The folder name is matched the way Windows matches paths: without regard to case.</summary>
+	[Fact]
+	public void ResolveContentRoot_SiteRootComparedCaseInsensitively()
+	{
+		var full = Path.Combine(_root.Path, "WWWROOT", "admin", "index.html");
+
+		var (contentRootDir, hostPageRelativePath) = HostPageLocator.ResolveContentRoot(full, _root.Path);
+
+		Assert.Equal(Path.GetFullPath(Path.Combine(_root.Path, "wwwroot")), contentRootDir);
+		Assert.Equal("admin/index.html", hostPageRelativePath);
+	}
+
+	/// <summary>A page outside the site root, such as one beside the executable, uses its own folder.</summary>
+	[Fact]
+	public void ResolveContentRoot_PageOutsideTheSiteRoot_TakesItsOwnFolder()
+	{
+		var full = Path.Combine(_root.Path, "index.html");
+
+		var (contentRootDir, hostPageRelativePath) = HostPageLocator.ResolveContentRoot(full, _root.Path);
+
+		Assert.Equal(Path.GetFullPath(_root.Path), contentRootDir);
+		Assert.Equal("index.html", hostPageRelativePath);
+	}
+
+	/// <summary>A page outside the application root likewise uses its own folder.</summary>
+	[Fact]
+	public void ResolveContentRoot_PageOutsideTheApplicationRoot_TakesItsOwnFolder()
+	{
+		var outside = Path.Combine(Path.GetTempPath(), "w32bza-outside-" + Guid.NewGuid().ToString("N"), "index.html");
+
+		var (contentRootDir, hostPageRelativePath) = HostPageLocator.ResolveContentRoot(outside, _root.Path);
+
+		Assert.Equal(Path.GetFullPath(Path.GetDirectoryName(outside)!), contentRootDir);
+		Assert.Equal("index.html", hostPageRelativePath);
+	}
+
+	/// <summary>With no base folder there is no site root, so the page's own folder is used.</summary>
+	[Fact]
+	public void ResolveContentRoot_NoBaseFolder_UsesTheFolderHoldingThePage()
+	{
+		var full = Path.Combine(_root.Path, "wwwroot", "admin", "index.html");
+
+		var (contentRootDir, hostPageRelativePath) = HostPageLocator.ResolveContentRoot(full, _root.Path, string.Empty);
+
+		Assert.Equal(Path.GetFullPath(Path.Combine(_root.Path, "wwwroot", "admin")), contentRootDir);
+		Assert.Equal("index.html", hostPageRelativePath);
+	}
+
+	[Theory]
+	[InlineData("", "valid")]
+	[InlineData("   ", "valid")]
+	[InlineData("valid", "")]
+	[InlineData("valid", "   ")]
+	public void ResolveContentRoot_BlankArguments_Throw(string hostPageFullPath, string appRootDir) =>
+		Assert.Throws<ArgumentException>(() => HostPageLocator.ResolveContentRoot(
+			hostPageFullPath == "valid" ? _root.Path : hostPageFullPath,
+			appRootDir == "valid" ? _root.Path : appRootDir));
 }
