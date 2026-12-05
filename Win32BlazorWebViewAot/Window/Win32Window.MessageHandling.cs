@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace Win32BlazorWebViewAot;
 
 /// <summary>
@@ -71,6 +73,12 @@ public partial class Win32Window
 	/// </summary>
 	internal unsafe LRESULT DispatchMessage(uint message, WPARAM wParam, LPARAM lParam)
 	{
+		// A registered id exists only at run time, so neither private message can be a case label; both are matched here.
+		if (PrivateMessages.IsMine(message))
+		{
+			return HandlePrivateMessage(message, lParam);
+		}
+
 		switch (message)
 		{
 			case MessageDecoder.WM_CREATE:
@@ -89,26 +97,27 @@ public partial class Win32Window
 				WindowStyles.ApplyFrameChange(Handle);
 				return 0;
 
-			// Posted at the end of the constructor, so this is the first message that runs with every constructor for the
-			// object finished. A window torn down before its first pump never gets here (Windows discards messages queued to a
-			// destroyed HWND); the disposal check covers the paths where the wrapper died while the HWND outlived it.
-			case ExtraWindowMessages.WM_CONSTRUCTED:
-				if (!_isDisposed)
-				{
-					OnConstructed();
-				}
-
-				return 0;
-
-			// The other half of a Dispose that was called from a foreign thread: it arrives here, on the thread this window
-			// belongs to, where destroying it actually works. A second disposal (or one racing a close) finds the wrapper dead.
-			case ExtraWindowMessages.WM_DISPOSE_REQUESTED:
-				DisposeCore();
-				return 0;
-
 			case MessageDecoder.WM_SIZE:
-				OnResized(MessageParameters.IsMinimizeSize(wParam), MessageParameters.IsMaximizeSize(wParam), new SIZE(MessageParameters.ShortLow(lParam.Value), MessageParameters.ShortHigh(lParam.Value)));
-				return 0;
+				{
+					var isMinimized = MessageParameters.IsMinimizeSize(wParam);
+					var isMaximized = MessageParameters.IsMaximizeSize(wParam);
+					var clientWidth = MessageParameters.ShortLow(lParam.Value);
+					var clientHeight = MessageParameters.ShortHigh(lParam.Value);
+
+					OnResized(isMinimized, isMaximized, new SIZE(clientWidth, clientHeight));
+					Resized?.Invoke(this, new WindowSizeChangedEventArgs(isMinimized, isMaximized, clientWidth, clientHeight));
+
+					// A size message also arrives for every step of a border drag, so StateChanged reports only a real change of show
+					// state rather than repeating what Resized just said.
+					var showState = ShowStateOf(isMinimized, isMaximized);
+					if (showState != _showState)
+					{
+						_showState = showState;
+						StateChanged?.Invoke(this, new WindowStateChangedEventArgs(isMaximized, isMinimized));
+					}
+
+					return 0;
+				}
 
 			case MessageDecoder.WM_MOVE:
 				OnMoved();
@@ -116,6 +125,9 @@ public partial class Win32Window
 
 			case MessageDecoder.WM_DPICHANGED:
 				HandleDpiChanged(wParam, lParam);
+
+				// Reported after the new bounds were applied, so what a subscriber reads is what Windows and this window now agree on.
+				DpiChanged?.Invoke(this, new WindowDpiChangedEventArgs(Dpi, Unsafe.Read<RECT>((void*)lParam.Value)));
 				return 0;
 
 			case MessageDecoder.WM_NCCALCSIZE:
@@ -144,7 +156,10 @@ public partial class Win32Window
 				{
 					ExtendDwmFrameIntoClientArea();
 				}
-				OnActivated((uint)(wParam.Value & 0xFFFF) != 0);
+
+				var isActive = (uint)(wParam.Value & 0xFFFF) != 0;
+				OnActivated(isActive);
+				Activated?.Invoke(this, new WindowActivatedEventArgs(isActive));
 				return 0;
 
 			case MessageDecoder.WM_SETCURSOR:
@@ -231,12 +246,34 @@ public partial class Win32Window
 				return 0;
 
 			case MessageDecoder.WM_CLOSE:
-				HandleClose();
+				HandleClose(allowCancel: true);
 				return 0;
+
+			// Logoff or shutdown. Answering TRUE is the consent that lets Windows go on and gives this process its remaining
+			// seconds; a refusal here would block the whole session, so the hook only tells the application to save its work.
+			case MessageDecoder.WM_QUERYENDSESSION:
+				OnSessionEnding();
+				SessionEnding?.Invoke(this, EventArgs.Empty);
+				return 1;
+
+			case MessageDecoder.WM_ENDSESSION:
+				// wParam is TRUE when the session really ended; a shutdown the user cancelled arrives as FALSE and changes nothing.
+				// The loop still has moments left, so this starts the same teardown a close would — cancelling it now would leave a
+				// window for Windows to take away anyway.
+				if (wParam.Value != 0)
+				{
+					HandleClose(allowCancel: false);
+				}
+
+				return Native.DefWindowProcW(Handle, message, wParam, lParam);
 
 			case MessageDecoder.WM_DESTROY:
 				WindowProcedure.Remove(Handle);
 				OnDestroyed();
+
+				// Raised before the managed teardown, so a subscriber still sees the window's own state (IsClosing included) rather
+				// than a disposed object.
+				Closed?.Invoke(this, EventArgs.Empty);
 
 				// The HWND is gone whoever destroyed it, so the managed wrapper is dead too. Running Dispose here (it is
 				// idempotent, and skips DestroyWindow because IsWindow is now false) makes owners that wait on IsDisposed —
@@ -253,10 +290,68 @@ public partial class Win32Window
 
 				return 0;
 
+			// Routing for a message this window does not know: the subclass hook first, then the event, then Windows.
 			default:
-				return Native.DefWindowProcW(Handle, message, wParam, lParam);
+				if (TryHandleMessage(message, wParam, lParam, out var handled))
+				{
+					return handled;
+				}
+
+				// WPARAM carries an unsigned pointer-sized value; the event exposes both parameters signed, which is how a subscriber
+				// reads them back into a PostMessage/SendMessage call.
+				var received = new Win32MessageEventArgs(message, unchecked((nint)wParam.Value), lParam.Value);
+				MessageReceived?.Invoke(this, received);
+				return received.Handled
+					? received.Result
+					: Native.DefWindowProcW(Handle, message, wParam, lParam);
 		}
 	}
+
+	/// <summary>
+	/// Answers the two messages this library posts to its own windows. A post that did not come from this window is dropped
+	/// here, because answering one would re-run construction work or destroy the window.
+	/// </summary>
+	private LRESULT HandlePrivateMessage(uint message, LPARAM lParam)
+	{
+		if (message == PrivateMessages.Constructed)
+		{
+			// Posted at the end of the constructor, so this is the first message that runs with every constructor for the object
+			// finished. A window torn down before its first pump never gets here (Windows discards messages queued to a destroyed
+			// HWND); the disposal check covers the paths where the wrapper died while the HWND outlived it.
+			if (!_isDisposed && ShouldRaiseConstructed(_constructedRaised))
+			{
+				_constructedRaised = true;
+				OnConstructed();
+			}
+
+			return 0;
+		}
+
+		// The other half of a Dispose that was called from a foreign thread: it arrives here, on the thread this window belongs
+		// to, where destroying it actually works. A token that does not match names no window this one owns.
+		if (DisposeTokenMatches(_disposeToken.Value, unchecked((uint)lParam.Value)))
+		{
+			DisposeCore();
+		}
+
+		return 0;
+	}
+
+	/// <summary>
+	/// A number naming one window's dispose request. The registered id is public knowledge — any process can read it out of
+	/// this executable — so the id alone says only that something was posted; the token in <c>lParam</c> names the window.
+	/// </summary>
+	/// <param name="Value">The value carried in <c>lParam</c>; never zero.</param>
+	internal readonly record struct DisposeToken(uint Value);
+
+	/// <summary>Draws a token for one window. Zero is left out, because that is what an unset <c>lParam</c> carries.</summary>
+	internal static uint NewDisposeToken() => unchecked((uint)Random.Shared.Next(1, int.MaxValue));
+
+	/// <summary>True when <paramref name="received"/> names the window expecting it. Zero never does.</summary>
+	internal static bool DisposeTokenMatches(uint expected, uint received) => received != 0 && received == expected;
+
+	/// <summary>True while the constructed message still has to raise <see cref="OnConstructed"/>.</summary>
+	internal static bool ShouldRaiseConstructed(bool alreadyRaised) => !alreadyRaised;
 
 	/// <summary>Converts a screen point to this window's client coordinates.</summary>
 	protected POINT ScreenToClient(POINT screenPoint)
@@ -368,18 +463,164 @@ public partial class Win32Window
 	/// <summary>Destroys the HWND. Used by owners that deferred destruction from <see cref="OnCloseRequested"/>.</summary>
 	protected void DestroyWindow() => _ = Native.DestroyWindow(Handle);
 
-	private void HandleClose()
+	/// <summary>
+	/// Raised before a close destroys the window. Set <see cref="CancelEventArgs.Cancel"/> to keep it open.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// Fires for every close a user or the application asks for — the caption cross, Alt+F4, <see cref="Close"/> — and runs
+	/// before <see cref="OnCloseRequested"/>, so cancelling costs an application nothing it would otherwise have to undo. A
+	/// cancelled close leaves the window exactly as it was: not closing (<see cref="IsClosing"/> is false again), still able to
+	/// be closed later.
+	/// </para>
+	/// <para>
+	/// Not raised when a close is already under way, nor for a session end (<see cref="SessionEnding"/>), where refusing has
+	/// nothing left to protect. A handler that needs to know which case it is in can read neither from here, so keep teardown
+	/// decisions in <see cref="OnCloseRequested"/>.
+	/// </para>
+	/// </remarks>
+	public event EventHandler<CancelEventArgs>? Closing;
+
+	/// <summary>Raised once the window's handle is destroyed, from <c>WM_DESTROY</c>, before the managed teardown runs.</summary>
+	public event EventHandler? Closed;
+
+	/// <summary>
+	/// Raised when Windows asks to end the session — a logoff or a shutdown. Answer by saving what cannot be rebuilt.
+	/// </summary>
+	/// <remarks>
+	/// The window always consents, so this is a warning rather than a vote: time between this event and
+	/// <see cref="Closed"/> is the process' last, and Windows ends it regardless. A close started here cannot be cancelled.
+	/// </remarks>
+	public event EventHandler? SessionEnding;
+
+	/// <summary>Raised when the window becomes or stops being the active window, from <c>WM_ACTIVATE</c>.</summary>
+	public event EventHandler<WindowActivatedEventArgs>? Activated;
+
+	/// <summary>Raised for every new client size, from <c>WM_SIZE</c> — including each step of a border drag.</summary>
+	public event EventHandler<WindowSizeChangedEventArgs>? Resized;
+
+	/// <summary>Raised when the window is minimized, maximized or restored, without the repeats <see cref="Resized"/> brings.</summary>
+	public event EventHandler<WindowStateChangedEventArgs>? StateChanged;
+
+	/// <summary>Raised after a DPI change was applied, from <c>WM_DPICHANGED</c>.</summary>
+	public event EventHandler<WindowDpiChangedEventArgs>? DpiChanged;
+
+	/// <summary>
+	/// Raised for a message this window does not handle and no override claimed — the seam for a hot key, a tray-icon callback,
+	/// a power, device or theme change. Set <see cref="Win32MessageEventArgs.Handled"/> to answer it; leaving it false lets Windows
+	/// decide, which is what most of them still need.
+	/// </summary>
+	/// <remarks>
+	/// Runs on the window's own thread inside message dispatch, after <see cref="TryHandleMessage"/>. A subscriber that throws is
+	/// reported like any other handler failure: the message goes to Windows and the window survives.
+	/// </remarks>
+	public event EventHandler<Win32MessageEventArgs>? MessageReceived;
+
+	/// <summary>
+	/// Called before <see cref="MessageReceived"/> for a message this window does not handle. Return true with an answer in
+	/// <paramref name="result"/> to claim it.
+	/// </summary>
+	/// <param name="message">The window message identifier.</param>
+	/// <param name="wParam">First message parameter, as Windows delivered it.</param>
+	/// <param name="lParam">Second message parameter, as Windows delivered it.</param>
+	/// <param name="result">The answer to return; read only when this returns true.</param>
+	/// <returns>True when the override answered. The default answers nothing.</returns>
+	protected virtual bool TryHandleMessage(uint message, WPARAM wParam, LPARAM lParam, out LRESULT result)
 	{
-		if (_closeRequested)
+		result = default;
+		return false;
+	}
+
+	/// <summary>
+	/// Called from <c>WM_QUERYENDSESSION</c>, before the window consents to a logoff or shutdown.
+	/// </summary>
+	/// <remarks>
+	/// Runs on the window's own thread inside message dispatch, so anything here has to finish without waiting on another
+	/// thread. The default does nothing; <see cref="SessionEnding"/> is raised immediately after this hook.
+	/// </remarks>
+	protected virtual void OnSessionEnding()
+	{
+	}
+
+	/// <summary>What to do about a close request.</summary>
+	internal enum CloseDecision
+	{
+		/// <summary>A close is already under way; this one changes nothing.</summary>
+		Ignore,
+
+		/// <summary>The application refused, so the window stays open and may be closed again later.</summary>
+		Cancelled,
+
+		/// <summary>Destroy the window now.</summary>
+		DestroyNow,
+
+		/// <summary>Destruction waits for asynchronous teardown, which calls <see cref="DestroyWindow"/> itself.</summary>
+		Defer,
+	}
+
+	/// <summary>
+	/// The whole close decision, as a rule over three facts: whether a close is already under way, whether the application
+	/// refused this one, and whether destruction has to wait. A close that is already running wins over everything — the first
+	/// one owns the shutdown — and a refusal wins over deferral, because scheduling teardown for a window that stays open would
+	/// leave it closing forever.
+	/// </summary>
+	internal static CloseDecision DecideClose(bool alreadyClosing, bool cancelledByApp, bool defersDestruction) =>
+		alreadyClosing switch
 		{
-			// A second WM_CLOSE while teardown runs is ignored: the first one owns the shutdown.
-			return;
+			true => CloseDecision.Ignore,
+			false when cancelledByApp => CloseDecision.Cancelled,
+			false when defersDestruction => CloseDecision.Defer,
+			false => CloseDecision.DestroyNow,
+		};
+
+	/// <summary>The show state a size message reports. Both flags off is an ordinary floating window.</summary>
+	internal enum WindowShowState
+	{
+		Normal,
+		Minimized,
+		Maximized,
+	}
+
+	/// <summary>Reads the show state out of a size message's minimize and maximize flags.</summary>
+	internal static WindowShowState ShowStateOf(bool isMinimized, bool isMaximized) =>
+		isMinimized ? WindowShowState.Minimized : isMaximized ? WindowShowState.Maximized : WindowShowState.Normal;
+
+	/// <summary>
+	/// Answers <c>WM_CLOSE</c>, and a session end that has to tear the window down the same way.
+	/// </summary>
+	/// <param name="allowCancel">False when nothing may refuse — the close Windows is forcing at session end.</param>
+	private void HandleClose(bool allowCancel)
+	{
+		var cancel = new CancelEventArgs();
+
+		// Asked only while a close could still be refused: a second request is ignored, and a session end has nothing to protect.
+		if (allowCancel && !_closeRequested)
+		{
+			Closing?.Invoke(this, cancel);
 		}
 
+		var alreadyClosing = _closeRequested;
+
+		// Latched before the hooks run. Deferred teardown pumps messages, so a WM_CLOSE arriving during it has to find this close
+		// in charge instead of starting a second one; a refusal clears the latch again.
 		_closeRequested = true;
-		if (!OnCloseRequested())
+
+		// OnCloseRequested is asked only when its answer can change something — an ignored or refused close destroys nothing.
+		var defersDestruction = !alreadyClosing && !cancel.Cancel && OnCloseRequested();
+
+		switch (DecideClose(alreadyClosing, cancel.Cancel, defersDestruction))
 		{
-			DestroyWindow();
+			case CloseDecision.Ignore:
+			case CloseDecision.Defer:
+				return;
+
+			case CloseDecision.Cancelled:
+				_closeRequested = false;
+				return;
+
+			default:
+				DestroyWindow();
+				return;
 		}
 	}
 }

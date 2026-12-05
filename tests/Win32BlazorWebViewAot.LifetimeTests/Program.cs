@@ -209,6 +209,10 @@ internal static partial class Program
 			("74 A failure marked handled is logged below Error", (sp, ms) => HandledFailureIsLoggedBelowError(sp, ms)),
 			("75 An unclaimed failure during teardown is reported without crashing", (sp, ms) => TeardownFailureIsReportedWithoutCrashing(sp, ms)),
 			("76 A nested host page serves its own folder", (sp, ms) => NestedHostPageServesItsOwnFolder(sp, ms)),
+			("77 A foreign message cannot destroy or re-run a window", (sp, ms) => ForeignMessageCannotDestroyOrReRunAWindow(sp, ms)),
+			("78 A cancelled close leaves the window closable", (sp, ms) => CancelledCloseLeavesTheWindowClosable(sp, ms)),
+			("79 Session end reaches a live view", (sp, ms) => SessionEndReachesALiveView(sp, ms)),
+			("80 A subclass handles a message the library does not know", (sp, ms) => SubclassHandlesAMessageTheLibraryDoesNotKnow(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),
