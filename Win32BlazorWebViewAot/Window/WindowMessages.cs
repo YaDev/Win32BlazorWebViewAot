@@ -46,12 +46,53 @@ internal static class ExtraWindowMessages
 	public const uint TPM_RETURNCMD = 0x0100;
 	public const uint TPM_RIGHTBUTTON = 0x0002;
 
-	// WM_APP range: the first slot carries "work is queued on this thread" (see Win32MessageQueue), the second carries
-	// "this window finished constructing" (see Win32Window.OnConstructed), the third "dispose of this window, which was
-	// asked for from another thread" (see Win32Window.Dispose).
+	// WM_APP range: this slot carries "work is queued on this thread" (see Win32MessageQueue). The two messages that used to
+	// sit beside it are registered ids now, because a fixed number in this range can be named by any process posting to the
+	// window — see PrivateMessages.
 	public const uint WM_APP = 0x8000;
-	public const uint WM_CONSTRUCTED = WM_APP + 1;
-	public const uint WM_DISPOSE_REQUESTED = WM_APP + 2;
+}
+
+/// <summary>
+/// The two messages this library posts to its own windows, identified by registered id instead of a fixed number in the
+/// <c>WM_APP</c> range. A fixed slot needs only a guess: a post carrying the dispose slot destroyed the window, and one
+/// carrying the constructed slot re-ran the construction hook. <c>RegisterWindowMessageW</c> hands out an id per string per
+/// session, so there is no number to guess.
+/// </summary>
+/// <remarks>
+/// A registered id exists only at run time, so it cannot be a <c>case</c> label; <see cref="Win32Window"/> matches both of
+/// them before its switch. Registration runs once per message per process: the first window pays for it.
+/// </remarks>
+internal static class PrivateMessages
+{
+	/// <summary>"Every constructor for this window has returned." Posted at the end of the constructor.</summary>
+	public static uint Constructed => _constructed.Value;
+
+	/// <summary>
+	/// "Dispose of this window, asked for from a thread that does not own it." The token in <c>lParam</c> names the window.
+	/// </summary>
+	public static uint DisposeRequested => _disposeRequested.Value;
+
+	/// <summary>True when <paramref name="message"/> carries one of the ids this library owns.</summary>
+	public static bool IsMine(uint message) =>
+		message == Constructed || message == DisposeRequested;
+
+	private static readonly Lazy<uint> _constructed = new(() => Register("Win32BlazorWebViewAot.Constructed.v1"));
+
+	private static readonly Lazy<uint> _disposeRequested = new(() => Register("Win32BlazorWebViewAot.DisposeRequested.v1"));
+
+	private static uint Register(string name)
+	{
+		using var id = new Pwstr(name);
+		var message = Native.RegisterWindowMessageW(id);
+		if (message == 0)
+		{
+			throw new InvalidOperationException(
+				$"'RegisterWindowMessageW' returned no id for '{name}' (Win32 error {Marshal.GetLastWin32Error()}), so a message "
+				+ "to this window cannot be told apart from one posted by another process.");
+		}
+
+		return message;
+	}
 }
 
 /// <summary>

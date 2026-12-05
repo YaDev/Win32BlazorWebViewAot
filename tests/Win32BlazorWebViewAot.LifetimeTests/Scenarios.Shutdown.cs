@@ -683,4 +683,131 @@ internal static partial class Program
 			window?.Dispose();
 		}
 	}
+
+	// Windows sends these two when the user logs off or the machine shuts down. The harness has no way to end its own session,
+	// so they are sent to the window exactly as the shell sends them.
+	private const uint WmQueryEndSession = 0x0011;
+	private const uint WmEndSession = 0x0016;
+
+	/// <summary>
+	/// A close the application refuses has to leave the window as it was: still open, and not marked as closing, so any later
+	/// close still works. The latch used to be set before the hooks ran and never cleared, which turned one refused close into a
+	/// window that no later request could shut down.
+	/// </summary>
+	private static void CancelledCloseLeavesTheWindowClosable(IServiceProvider unused, int delay)
+	{
+		var window = new CloseProbeWindow("Win32BlazorWebViewAot.CancelledClose");
+
+		try
+		{
+			var refuse = true;
+			var closingCount = 0;
+			var closedCount = 0;
+			window.Closing += (_, e) =>
+			{
+				closingCount++;
+				e.Cancel = refuse;
+			};
+			window.Closed += (_, _) => closedCount++;
+
+			Pump.For(TimeSpan.FromMilliseconds(200));
+
+			window.Close();
+			Pump.For(TimeSpan.FromMilliseconds(500));
+
+			if (closingCount != 1)
+			{
+				throw new InvalidOperationException($"Closing ran {closingCount} time(s) for one close request.");
+			}
+
+			if (window.IsDisposed)
+			{
+				throw new InvalidOperationException("A cancelled close destroyed the window.");
+			}
+
+			// The point of the scenario: a refused close must not leave the window half-closed, or nothing can close it later.
+			if (window.IsClosing)
+			{
+				throw new InvalidOperationException("A cancelled close left IsClosing true; the window is stuck closing.");
+			}
+
+			refuse = false;
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the second close to take effect");
+			Pump.For(TimeSpan.FromMilliseconds(200));
+
+			if (closingCount != 2 || closedCount != 1)
+			{
+				throw new InvalidOperationException(
+					$"Closing ran {closingCount} time(s) and Closed {closedCount} time(s); a refused close followed by a real one is two and one.");
+			}
+
+			s_notes.Add("refused close left the window open and closable; the next close destroyed it (Closed once)");
+		}
+		finally
+		{
+			window.Dispose();
+		}
+	}
+
+	/// <summary>
+	/// A logoff or shutdown has to reach a window holding a live view, or the renderer never disposes its components and the
+	/// process is killed mid-render. <c>WM_QUERYENDSESSION</c> asks and must be answered TRUE; <c>WM_ENDSESSION</c> says it really
+	/// happened and starts the same teardown a close would, which cannot be refused at that point.
+	/// </summary>
+	private static void SessionEndReachesALiveView(IServiceProvider services, int delay)
+	{
+		UnmountProbe.Reset();
+
+		var window = OpenWindow(services, delay);
+		window.View.RootComponents.Add<UnmountProbe>("#extra");
+		WaitFor(() => UnmountProbe.Mounted >= 1, TimeSpan.FromSeconds(30), "the probe component to mount");
+
+		try
+		{
+			var sessionEndingCount = 0;
+			var closedCount = 0;
+			window.SessionEnding += (_, _) => sessionEndingCount++;
+			window.Closed += (_, _) => closedCount++;
+
+			// Answering FALSE would hold up the whole session, so the window consents — and consenting is not yet a teardown.
+			var consent = Functions.SendMessageW(window.Handle.Value, WmQueryEndSession, IntPtr.Zero, 0);
+			if (consent != 1)
+			{
+				throw new InvalidOperationException($"WM_QUERYENDSESSION answered {consent}; the window must answer TRUE.");
+			}
+
+			if (sessionEndingCount != 1)
+			{
+				throw new InvalidOperationException($"SessionEnding ran {sessionEndingCount} time(s) for one query.");
+			}
+
+			if (window.IsClosing || window.IsDisposed)
+			{
+				throw new InvalidOperationException("Answering the session query already started tearing the window down.");
+			}
+
+			// wParam TRUE: the session really is ending. A cancelled shutdown arrives as FALSE and must change nothing.
+			_ = Functions.SendMessageW(window.Handle.Value, WmEndSession, 1, 0);
+
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(60), "the window to close at session end");
+			WaitFor(() => UnmountProbe.Disposed >= 1, TimeSpan.FromSeconds(60), "teardown to reach the mounted component");
+
+			if (closedCount != 1)
+			{
+				throw new InvalidOperationException($"Closed ran {closedCount} time(s); one session end closes once.");
+			}
+
+			s_notes.Add("WM_QUERYENDSESSION answered TRUE, WM_ENDSESSION closed the window and disposed the mounted component");
+		}
+		finally
+		{
+			window.Dispose();
+		}
+	}
+
+	/// <summary>A plain top-level window with no view, for exercising the close path on its own.</summary>
+	private sealed class CloseProbeWindow(string title) : Win32Window(title)
+	{
+	}
 }

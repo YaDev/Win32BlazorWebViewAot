@@ -181,6 +181,88 @@ internal static partial class Program
 		}
 	}
 
+	/// <summary>
+	/// A message posted from outside must not destroy a window or run its construction hook twice. Both private messages once
+	/// sat on fixed <c>WM_APP</c> slots, so any process posting to the HWND could name them: one carrying the dispose slot
+	/// tore the window down, one carrying the constructed slot re-ran the hook. They are registered ids now, and a dispose
+	/// request carries a token of its own.
+	/// </summary>
+	private static void ForeignMessageCannotDestroyOrReRunAWindow(IServiceProvider unused, int delay)
+	{
+		var window = new ConstructedCountingWindow { QuitOnDestroy = false };
+
+		try
+		{
+			Pump.For(TimeSpan.FromMilliseconds(200));
+
+			if (window.ConstructedCount != 1)
+			{
+				throw new InvalidOperationException(
+					$"OnConstructed ran {window.ConstructedCount} time(s) for one window; the documented count is exactly once.");
+			}
+
+			// The two slots these messages used to occupy. Nothing claims them now, so each falls through to DefWindowProcW.
+			PostForeign(window, ExtraWindowMessages.WM_APP + 1);
+			PostForeign(window, ExtraWindowMessages.WM_APP + 2);
+
+			// The ids in use: the constructed one again — a repeat must not run the hook twice — and a dispose request carrying
+			// no token, which is what a post from outside this library looks like.
+			PostForeign(window, PrivateMessages.Constructed);
+			PostForeign(window, PrivateMessages.DisposeRequested);
+
+			Pump.For(TimeSpan.FromMilliseconds(500));
+
+			if (window.IsDisposed)
+			{
+				throw new InvalidOperationException(
+					"A posted message destroyed the window. A dispose request is answered only when its lParam carries this " +
+					"window's token, so an untagged post has to be dropped.");
+			}
+
+			if (window.ConstructedCount != 1)
+			{
+				throw new InvalidOperationException(
+					$"OnConstructed ran {window.ConstructedCount} time(s) after foreign posts; the guard is a flag set on the " +
+					"first arrival, so later ones change nothing.");
+			}
+
+			s_notes.Add("posts to both old slots and both registered ids: window alive, OnConstructed still ran once");
+		}
+		finally
+		{
+			// The window's own disposal still has to work after all that.
+			window.Dispose();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the probe window to dispose");
+		}
+	}
+
+	/// <summary>Posts one message with no wParam and no lParam — the shape a request from another process has.</summary>
+	private static void PostForeign(Win32Window window, uint message)
+	{
+		if (PostMessageW(window.Handle.Value, message, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero)
+		{
+			throw new InvalidOperationException($"PostMessageW for message 0x{message:X} failed; the window may already be gone.");
+		}
+	}
+
+	/// <summary>A window that counts how often its construction hook ran.</summary>
+	private sealed class ConstructedCountingWindow : Win32Window
+	{
+		public ConstructedCountingWindow()
+			: base("Win32BlazorWebViewAot.ForeignMessageProbe")
+		{
+		}
+
+		/// <summary>How many times <see cref="OnConstructed"/> has run.</summary>
+		public int ConstructedCount { get; private set; }
+
+		protected override void OnConstructed()
+		{
+			base.OnConstructed();
+			ConstructedCount++;
+		}
+	}
+
 	/// <summary>A plain window that counts resizes and records the handle it believed it had while handling each one.</summary>
 	private class ResizeCountingWindow(string title) : Win32Window(title)
 	{

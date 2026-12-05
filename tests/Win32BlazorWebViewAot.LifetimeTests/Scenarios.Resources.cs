@@ -326,7 +326,7 @@ internal static partial class Program
 		{
 			window.Close();
 			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
-			TryDelete(path);
+			DeleteServedAsset(path);
 		}
 	}
 
@@ -418,7 +418,7 @@ internal static partial class Program
 			_ = DestroyWindow(counter);
 			window.Close();
 			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
-			TryDelete(path);
+			DeleteServedAsset(path);
 		}
 	}
 
@@ -461,20 +461,53 @@ internal static partial class Program
 	}
 
 	/// <summary>
-	/// Writes content into the directory the view serves — the folder holding its host page — so a request for it reaches this library's
-	/// handler. Written while the app runs: the file provider reads on each request.
+	/// The site root these scenarios created for a probe, or <see langword="null"/> when the build already had one. A publish embeds
+	/// its content and leaves the folder out, so the probe helpers make it themselves and hand it back afterwards.
+	/// </summary>
+	private static string? s_provisionedContentRoot;
+
+	/// <summary>
+	/// Writes content into the site root the view serves — <c>wwwroot</c> beside the executable — so a request for it reaches this
+	/// library's handler. Called before the window opens: the provider chooses between files and embedded content once, at start.
+	/// Names the assembly carries still answer from inside it, so a created folder only adds these probe files.
 	/// </summary>
 	private static string WriteServedAsset(string name, byte[] content)
 	{
 		var directory = Path.Combine(AppContext.BaseDirectory, "wwwroot");
 		if (!Directory.Exists(directory))
 		{
-			throw new InvalidOperationException($"The served content root '{directory}' does not exist.");
+			Directory.CreateDirectory(directory);
+			s_provisionedContentRoot = directory;
 		}
 
 		var path = Path.Combine(directory, name);
 		File.WriteAllBytes(path, content);
 		return path;
+	}
+
+	/// <summary>
+	/// Deletes a probe file, then the site root when these scenarios created it and nothing is left inside. Handing the folder back
+	/// keeps later scenarios on the embedded-only path a publish takes. A folder a file watcher still holds is left alone: an empty
+	/// one changes no assertion.
+	/// </summary>
+	private static void DeleteServedAsset(string path)
+	{
+		TryDelete(path);
+
+		var directory = s_provisionedContentRoot;
+		if (directory is null || !Directory.Exists(directory) || Directory.EnumerateFileSystemEntries(directory).Any())
+		{
+			return;
+		}
+
+		try
+		{
+			Directory.Delete(directory);
+			s_provisionedContentRoot = null;
+		}
+		catch (IOException)
+		{
+		}
 	}
 
 	private static DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> RequireWebView() =>

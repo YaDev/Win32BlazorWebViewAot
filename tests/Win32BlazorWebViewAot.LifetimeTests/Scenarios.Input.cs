@@ -11,7 +11,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Functions = DirectN.Functions;
 using HWND = DirectN.HWND;
+using LRESULT = DirectN.LRESULT;
+using LPARAM = DirectN.LPARAM;
 using POINT = DirectN.POINT;
+using WPARAM = DirectN.WPARAM;
 using PEEK_MESSAGE_REMOVE_TYPE = DirectN.PEEK_MESSAGE_REMOVE_TYPE;
 using SET_WINDOW_POS_FLAGS = DirectN.SET_WINDOW_POS_FLAGS;
 
@@ -541,5 +544,106 @@ internal static partial class Program
 
 		window.Close();
 		Pump.For(TimeSpan.FromMilliseconds(200));
+	}
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	private static extern uint RegisterWindowMessageW(string message);
+
+	/// <summary>
+	/// A message the library has never heard of must still reach the application. Three registered ids are used here because a
+	/// registered id is how such a message arrives in practice — a hot key, a tray-icon callback, another process saying hello.
+	/// The first is claimed by the window's own override, the second by a <c>MessageReceived</c> subscriber, and the third by nobody,
+	/// which has to leave Windows answering rather than dropping it.
+	/// </summary>
+	private static void SubclassHandlesAMessageTheLibraryDoesNotKnow(IServiceProvider unused, int delay)
+	{
+		var claimed = RegisterWindowMessageW("Win32BlazorWebViewAot.Tests.HookClaimed");
+		var fromEvent = RegisterWindowMessageW("Win32BlazorWebViewAot.Tests.EventAnswered");
+		var unclaimed = RegisterWindowMessageW("Win32BlazorWebViewAot.Tests.NobodyAnswers");
+		if (claimed == 0 || fromEvent == 0 || unclaimed == 0)
+		{
+			throw new InvalidOperationException("RegisterWindowMessageW returned no id for one of the probe messages.");
+		}
+
+		var window = new UnknownMessageWindow("Win32BlazorWebViewAot.UnknownMessage", claimed);
+
+		try
+		{
+			Pump.For(TimeSpan.FromMilliseconds(200));
+
+			// Sent, not posted: the answer is what is under test, and only SendMessageW gives it back.
+			var answered = SendMessageW(window.Handle.Value, claimed, IntPtr.Zero, 0);
+			if (answered != 42)
+			{
+				throw new InvalidOperationException($"The override's answer never arrived; SendMessageW returned {answered} instead of 42.");
+			}
+
+			Win32MessageEventArgs? seen = null;
+			window.MessageReceived += (_, e) =>
+			{
+				if (e.Message == fromEvent)
+				{
+					seen = e;
+					e.Handled = true;
+					e.Result = 7;
+				}
+			};
+
+			var viaEvent = SendMessageW(window.Handle.Value, fromEvent, new IntPtr(0x1234), 0x5678);
+			if (viaEvent != 7 || seen is null)
+			{
+				throw new InvalidOperationException(
+					$"MessageReceived answered with {viaEvent} (event seen: {seen is not null}); the subscriber set Handled with result 7.");
+			}
+
+			if (seen.WParam != 0x1234 || seen.LParam != 0x5678)
+			{
+				throw new InvalidOperationException(
+					$"The event carried wParam 0x{seen.WParam:X} and lParam 0x{seen.LParam:X}; the parameters must arrive as sent.");
+			}
+
+			// Nobody claims this one, so Windows answers it — which is what keeps a message the application ignores working.
+			_ = SendMessageW(window.Handle.Value, unclaimed, IntPtr.Zero, 0);
+			Pump.For(TimeSpan.FromMilliseconds(200));
+
+			if (window.IsDisposed || !window.Consulted.Contains(unclaimed))
+			{
+				throw new InvalidOperationException(
+					$"An unclaimed message left the window disposed: {window.IsDisposed}, consulted for it: {window.Consulted.Contains(unclaimed)}.");
+			}
+
+			// Still routing afterwards, in both directions.
+			if (SendMessageW(window.Handle.Value, claimed, IntPtr.Zero, 0) != 42)
+			{
+				throw new InvalidOperationException("The window stopped answering the override after a message nobody claimed.");
+			}
+
+			s_notes.Add($"override answered {claimed:X}, subscriber answered {fromEvent:X} with its own result, unclaimed message left Windows to decide");
+		}
+		finally
+		{
+			window.Dispose();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the probe window to dispose");
+		}
+	}
+
+	/// <summary>A window that answers one message the library does not know and records every fall-through it was asked about.</summary>
+	private sealed class UnknownMessageWindow(string title, uint claimedMessage) : Win32Window(title)
+	{
+		/// <summary>The messages that reached <see cref="TryHandleMessage"/>, in arrival order.</summary>
+		public List<uint> Consulted { get; } = [];
+
+		protected override bool TryHandleMessage(uint message, WPARAM wParam, LPARAM lParam, out LRESULT result)
+		{
+			Consulted.Add(message);
+			if (message == claimedMessage)
+			{
+				result = 42;
+				return true;
+			}
+
+			result = default;
+			return false;
+		}
 	}
 }
