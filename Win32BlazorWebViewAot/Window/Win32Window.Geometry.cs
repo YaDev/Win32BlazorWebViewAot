@@ -5,12 +5,6 @@ namespace Win32BlazorWebViewAot;
 /// </summary>
 public partial class Win32Window
 {
-	// The interactive limits are kept as the DIP intent behind the pixels an application wrote down, so a window moved to another
-	// scale keeps the size that was set; WM_GETMINMAXINFO converts them again for the display in use.
-	private double? _minWidthDip;
-	private double? _minHeightDip;
-	private double? _maxWidthDip;
-	private double? _maxHeightDip;
 
 	// SetWindowPos clamps the requested size to the tracking sizes read from WM_GETMINMAXINFO during that same call — measured: a 320×200
 	// request on a window with a 640×400 minimum lands at 640×400. A size set from code is not bounded by the interactive limits, so those
@@ -46,6 +40,40 @@ public partial class Win32Window
 	}
 
 	/// <summary>
+	/// The whole window's size in device-independent pixels: what an application writes down is what it reads
+	/// back, on a display of any scale. Reading converts the current size at this window's DPI, so a maximized
+	/// window reports the area it covers. Assigning resizes the window once, as <see cref="Resize"/> does for pixels.
+	/// </summary>
+	/// <exception cref="ObjectDisposedException">The window has been destroyed.</exception>
+	public (double Width, double Height) SizeDip
+	{
+		get
+		{
+			var rect = WindowRect;
+			return (WindowDpiHelper.PixelToDip(rect.Width, GeometryDpi), WindowDpiHelper.PixelToDip(rect.Height, GeometryDpi));
+		}
+		set => ResizeDip(value.Width, value.Height);
+	}
+
+	/// <summary>
+	/// The window's top-left corner in device-independent screen coordinates — the DIP form of
+	/// <see cref="Move"/>. A monitor left of the primary one has negative coordinates. Assigning leaves size,
+	/// activation and window order alone.
+	/// </summary>
+	/// <exception cref="ObjectDisposedException">The window has been destroyed.</exception>
+	public (double X, double Y) LocationDip
+	{
+		get
+		{
+			var rect = WindowRect;
+			return (WindowDpiHelper.PixelToDip(rect.left, GeometryDpi), WindowDpiHelper.PixelToDip(rect.top, GeometryDpi));
+		}
+		set => Move(
+			WindowDpiHelper.RoundDipToPixels(value.X, GeometryDpi),
+			WindowDpiHelper.RoundDipToPixels(value.Y, GeometryDpi));
+	}
+
+	/// <summary>
 	/// Smallest width reachable by sizing the window at its border, in physical pixels of the display the window is on — a limit set
 	/// once follows the window across a DPI change instead of freezing the pixels of one scale. <see langword="null"/> — the default —
 	/// keeps the built-in floor of 200 device-independent pixels scaled by the display, so a window that sets nothing behaves as before.
@@ -54,8 +82,8 @@ public partial class Win32Window
 	/// </summary>
 	public int? MinWidth
 	{
-		get => WindowDpiHelper.LimitToPixels(_minWidthDip, Dpi);
-		set => _minWidthDip = ToLimitDip(value);
+		get => WindowDpiHelper.LimitToPixels(MinWidthDip, GeometryDpi);
+		set => MinWidthDip = ToLimitDip(value, Dpi);
 	}
 
 	/// <summary>
@@ -65,8 +93,8 @@ public partial class Win32Window
 	/// </summary>
 	public int? MinHeight
 	{
-		get => WindowDpiHelper.LimitToPixels(_minHeightDip, Dpi);
-		set => _minHeightDip = ToLimitDip(value);
+		get => WindowDpiHelper.LimitToPixels(MinHeightDip, GeometryDpi);
+		set => MinHeightDip = ToLimitDip(value, Dpi);
 	}
 
 	/// <summary>
@@ -76,8 +104,8 @@ public partial class Win32Window
 	/// </summary>
 	public int? MaxWidth
 	{
-		get => WindowDpiHelper.LimitToPixels(_maxWidthDip, Dpi);
-		set => _maxWidthDip = ToLimitDip(value);
+		get => WindowDpiHelper.LimitToPixels(MaxWidthDip, GeometryDpi);
+		set => MaxWidthDip = ToLimitDip(value, Dpi);
 	}
 
 	/// <summary>
@@ -86,16 +114,48 @@ public partial class Win32Window
 	/// </summary>
 	public int? MaxHeight
 	{
-		get => WindowDpiHelper.LimitToPixels(_maxHeightDip, Dpi);
-		set => _maxHeightDip = ToLimitDip(value);
+		get => WindowDpiHelper.LimitToPixels(MaxHeightDip, GeometryDpi);
+		set => MaxHeightDip = ToLimitDip(value, Dpi);
 	}
 
 	/// <summary>
-	/// The pixels an application wrote down, as the DIP intent behind them at this window's current DPI. A window that has no DPI yet is
-	/// read at 96 — the scale its creation rectangle was drawn against.
+	/// Smallest width reachable by sizing the window at its border, in device-independent pixels. Unlike
+	/// <see cref="MinWidth"/> this value is stored as written, so it reads back unchanged on any display; the
+	/// pixel form converts it for each read. As with <see cref="MinWidth"/>, <see langword="null"/> keeps the
+	/// built-in floor and a size set from code is unrestricted.
 	/// </summary>
-	private double? ToLimitDip(int? pixels) =>
-		pixels is null ? null : WindowDpiHelper.PixelToDip(pixels.Value, Dpi != 0 ? Dpi : WindowDpiHelper.BaseDpi);
+	public double? MinWidthDip { get; set; }
+
+	/// <summary>
+	/// Smallest height reachable by sizing the window at its border, in device-independent pixels. See
+	/// <see cref="MinWidthDip"/> for how this differs from the pixel form.
+	/// </summary>
+	public double? MinHeightDip { get; set; }
+
+	/// <summary>
+	/// Largest width reachable by sizing the window at its border, in device-independent pixels. See <see cref="MinWidthDip"/>
+	/// for how this differs from the pixel form, and <see cref="MaxWidth"/> for what a maximum does not restrict.
+	/// </summary>
+	public double? MaxWidthDip { get; set; }
+
+	/// <summary>
+	/// Largest height reachable by sizing the window at its border, in device-independent pixels. See
+	/// <see cref="MinWidthDip"/> for how this differs from the pixel form.
+	/// </summary>
+	public double? MaxHeightDip { get; set; }
+
+	/// <summary>
+	/// The scale geometry is converted at: this window's DPI, or <see cref="WindowDpiHelper.BaseDpi"/> for a
+	/// window that has no DPI yet — the scale its creation rectangle was drawn against.
+	/// </summary>
+	private uint GeometryDpi => Dpi != 0 ? Dpi : WindowDpiHelper.BaseDpi;
+
+	/// <summary>
+	/// The pixels an application wrote down, as the DIP intent behind them at <paramref name="dpi"/>. A window
+	/// that has no DPI yet is read at <see cref="WindowDpiHelper.BaseDpi"/>.
+	/// </summary>
+	internal static double? ToLimitDip(int? pixels, uint dpi) =>
+		pixels is null ? null : WindowDpiHelper.PixelToDip(pixels.Value, dpi != 0 ? dpi : WindowDpiHelper.BaseDpi);
 
 	/// <summary>
 	/// Sets both interactive minimum dimensions in one call, in physical pixels — equivalent to assigning <see cref="MinWidth"/> and
@@ -127,6 +187,18 @@ public partial class Win32Window
 	/// </summary>
 	/// <exception cref="ObjectDisposedException">The window has been destroyed.</exception>
 	public void Resize(int width, int height) => SetWindowSize(width, height);
+
+	/// <summary>
+	/// Resizes the window from a size given in device-independent pixels — the verb form of
+	/// <see cref="SizeDip"/>. Each axis is rounded once, to the nearest pixel at this window's DPI. Everything
+	/// else matches <see cref="Resize"/>: the corner stays, a maximized window is restored first, and the
+	/// interactive limits do not bound the request.
+	/// </summary>
+	/// <exception cref="ObjectDisposedException">The window has been destroyed.</exception>
+	public void ResizeDip(double width, double height) =>
+		SetWindowSize(
+			WindowDpiHelper.RoundDipToPixels(width, GeometryDpi),
+			WindowDpiHelper.RoundDipToPixels(height, GeometryDpi));
 
 	/// <summary>
 	/// Moves the window to a screen position given in physical pixels, leaving its size alone. The window is not activated and its
