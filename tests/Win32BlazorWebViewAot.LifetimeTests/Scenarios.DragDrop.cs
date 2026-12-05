@@ -138,6 +138,115 @@ internal static partial class Program
 	}
 
 	/// <summary>
+	/// What a construction that failed leaves behind. A view subscribes to its message queue, and may install that queue's
+	/// synchronization context on the thread, before the composition host is built. Neither was undone when building the host
+	/// threw: the subscription kept the abandoned view alive and still answering the queue, and the thread went on carrying a
+	/// context whose work goes to a view nobody holds. The failure forced here comes from a window whose handle is already
+	/// destroyed, which is one step before drop registration — see the note on scenario 84 in the plan ledger for why a real
+	/// registration failure cannot be produced inside one process.
+	/// </summary>
+	private static void AbandonedViewLeavesNothingBehind(IServiceProvider services, int delay)
+	{
+		Exception? threadFailure = null;
+		var observed = "not reached";
+
+		// A thread of its own, because the harness main thread already carries a context from the views it has hosted and a
+		// rollback there would be invisible.
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					if (SynchronizationContext.Current is not null)
+					{
+						var started = SynchronizationContext.Current.GetType().Name;
+						throw new InvalidOperationException(
+							$"This thread starts with {started} installed, so a restored context would prove nothing.");
+					}
+
+					var window = new Win32Window("Win32BlazorWebViewAot.AbandonedView") { QuitOnDestroy = false };
+					window.Show();
+					Pump.For(TimeSpan.FromMilliseconds(100));
+
+					var queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					window.Dispose(); // the handle is gone, so building a composition host for it now fails
+
+					var outcome = TryBuildAView(window, queue);
+					if (outcome is null)
+					{
+						throw new InvalidOperationException(
+							"A view built for a destroyed window constructed without throwing, so this scenario rolled back nothing.");
+					}
+
+					observed = $"constructor threw {outcome.GetType().Name}";
+					if (SynchronizationContext.Current is not null)
+					{
+						throw new InvalidOperationException(
+							$"The abandoned view left {SynchronizationContext.Current.GetType().Name} installed on this thread; " +
+							"a constructor that gives up has to put the thread back as it found it.");
+					}
+
+					Pump.For(TimeSpan.FromMilliseconds(100)); // let anything still in flight from the failed attempt arrive
+				}
+				catch (Exception exception)
+				{
+					threadFailure = exception;
+				}
+			})
+			{ IsBackground = true };
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.Start();
+		if (!worker.Join(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The thread building the abandoned view did not finish.");
+		}
+
+		if (threadFailure is not null)
+		{
+			throw new InvalidOperationException($"The abandoned-view check failed ({observed}).", threadFailure);
+		}
+
+		// The same rule seen from a window that works: registration succeeded, so nothing is recorded as failed, and turning
+		// drops off and back on still binds a target the window can use.
+		using var live = new Win32Window("Win32BlazorWebViewAot.AbandonedViewLive") { QuitOnDestroy = false };
+		using var host = new CompositionWebViewHost(live);
+		if (host.DropRegistrationFailure is not null)
+		{
+			throw new InvalidOperationException(
+				$"A host that registered for drops still reported a failure: {host.DropRegistrationFailure.Message}");
+		}
+
+		if (!host.AllowDrop)
+		{
+			throw new InvalidOperationException("A host built for a live window does not accept drops.");
+		}
+
+		host.AllowDrop = false;
+		host.AllowDrop = true;
+		if (!host.AllowDrop || host.DropRegistrationFailure is not null)
+		{
+			throw new InvalidOperationException(
+				$"Drops turned back on without a working target (AllowDrop={host.AllowDrop}, " +
+				$"failure={host.DropRegistrationFailure?.Message ?? "none"}).");
+		}
+	}
+
+	/// <summary>Builds a view that is expected to fail, and reports what its constructor drew.</summary>
+	private static Exception? TryBuildAView(Win32Window window, Win32MessageQueue queue)
+	{
+		try
+		{
+			new BlazorWebView(window, queue);
+			return null;
+		}
+		catch (Exception exception)
+		{
+			return exception;
+		}
+	}
+
+	/// <summary>
 	/// Regression: with no controller behind it — before startup, or after the browser died mid-drag — the target returned
 	/// S_OK from DragEnter and DragOver while leaving <c>pdwEffect</c> exactly as the source offered it. The source therefore
 	/// drew a copy/move cursor over a window that was going to refuse the drop; only <c>Drop</c> refused honestly.

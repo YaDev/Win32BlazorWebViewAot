@@ -101,4 +101,10 @@ internal static partial class Log
 
 	[LoggerMessage(30, LogLevel.Debug, "The UI thread went away before '{uri}' was answered.", EventName = nameof(UiThreadGoneBeforeAnswer))]
 	public static partial void UiThreadGoneBeforeAnswer(this ILogger logger, Exception exception, string? uri);
+
+	// Dropping drag & drop is the one capability a view can lose without the application seeing it: registration happens
+	// in the host's constructor, where throwing would have refused the whole view. Reported once, at start.
+	[LoggerMessage(31, LogLevel.Warning, "Drag & drop is unavailable on this window; the page still works.",
+		EventName = nameof(DropRegistrationSkipped))]
+	public static partial void DropRegistrationSkipped(this ILogger logger, Exception exception);
 }
