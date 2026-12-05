@@ -354,6 +354,57 @@ internal static partial class Program
 		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
 	}
 
+	// TryPostBeginDrag hands Windows' modal move loop to this thread's queue instead of running it inside the caller, which is what a
+	// WebView2 callback needs. The gesture itself belongs to scenario 13 — driving a second one here would need a real held mouse button,
+	// because the move loop only ends on real input. What is pinned here is the contract around the queue: no queue means no drag started,
+	// and the async form says so through its task rather than by throwing at the call site.
+	private static void PostedDragNeedsTheThreadsQueue(IServiceProvider services, int delay)
+	{
+		var window = OpenWindow(services, delay);
+		WaitFor(() => BackgroundWorkState.Started >= 1, TimeSpan.FromSeconds(60), "the page to render");
+
+		try
+		{
+			// A thread with no queue of its own cannot take the drag: posting it there would leave it queued nowhere.
+			var postedOnForeignThread = true;
+			Task? noQueueTask = null;
+			var probe = new Thread(() =>
+			{
+				postedOnForeignThread = window.TryPostBeginDrag();
+				noQueueTask = window.BeginDragAsync();
+			})
+			{
+				IsBackground = true,
+			};
+
+			probe.Start();
+			probe.Join(TimeSpan.FromSeconds(10));
+
+			if (postedOnForeignThread)
+			{
+				throw new InvalidOperationException("TryPostBeginDrag accepted a drag from a thread that has no message queue.");
+			}
+
+			if (noQueueTask is null)
+			{
+				throw new InvalidOperationException("BeginDragAsync never ran on the probe thread.");
+			}
+
+			if (!noQueueTask.IsFaulted || noQueueTask.Exception!.GetBaseException() is not InvalidOperationException)
+			{
+				var outcome = noQueueTask.IsFaulted ? $"a {noQueueTask.Exception!.GetBaseException().GetType().Name}" : "a task that is not faulted";
+				throw new InvalidOperationException($"BeginDragAsync on a thread with no queue returned {outcome}; expected InvalidOperationException.");
+			}
+
+			s_notes.Add("posted drag refused without a queue, as documented");
+		}
+		finally
+		{
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+		}
+	}
+
 	/// <summary>Raises <paramref name="hwnd"/> above the current foreground window from a background process.</summary>
 	/// <summary>
 	/// Pins the keyboard path end to end: real keystrokes at a window driven by <c>Win32Window.Run()</c> have to arrive in a

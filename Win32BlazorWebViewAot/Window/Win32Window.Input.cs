@@ -55,12 +55,20 @@ public partial class Win32Window
 
 		// ReleaseCapture hands the pointer to DefWindowProc, and the synthesized non-client down starts its modal
 		// move loop. This is the standard recipe for hosts that let the page drive window movement.
+		//
+		// The parameter carries the pointer position, as a real non-client down does: Windows measures the offset it drags by from
+		// that point, so an empty one moves the window by whatever the last tracked gesture left over. Zero stays only where the
+		// cursor cannot be read at all.
 		_ = Native.ReleaseCapture();
+		var dragStart = Native.GetCursorPos(out POINT pressPoint)
+			? MessageParameters.FromScreenPoint(pressPoint)
+			: new LPARAM();
+
 		_ = Native.SendMessageW(
 			Handle,
 			MessageDecoder.WM_NCLBUTTONDOWN,
 			new WPARAM { Value = (nuint)HitTestResult.HTCAPTION },
-			new LPARAM());
+			dragStart);
 
 		// The loop consumed the release that ended it; remember where and when, for the double-click above.
 		if (Native.GetCursorPos(out POINT endPos))
@@ -72,6 +80,52 @@ public partial class Win32Window
 		{
 			_lastDragEndTicks = 0;
 		}
+	}
+
+	/// <summary>
+	/// Asks this thread's message queue to start the move loop, instead of starting it here. Use it from a WebView2 event handler or
+	/// an <c>[JSInvokable]</c> method: the modal loop then runs on a later turn of the pump rather than nested inside the callback that
+	/// asked for it, so the events arriving while the window is dragged are still delivered. Returns <see langword="false"/> when this
+	/// thread has no queue pumping — call <see cref="BeginDrag"/> directly from a thread that owns the window but does not pump.
+	/// </summary>
+	public bool TryPostBeginDrag() => Win32MessageQueue.Current?.TryPost(BeginDrag) ?? false;
+
+	/// <summary>
+	/// Posts the drag as <see cref="TryPostBeginDrag"/> does and completes once the move loop has ended, so an application can await the
+	/// gesture rather than guess when the pointer was released. The task faults with <see cref="InvalidOperationException"/> — never a
+	/// throw at the call site — when this thread has no queue, or its queue stopped accepting work.
+	/// </summary>
+	/// <exception cref="ObjectDisposedException">The window has been destroyed.</exception>
+	public Task BeginDragAsync(CancellationToken cancellationToken = default)
+	{
+		ObjectDisposedException.ThrowIf(_isDisposed, this);
+
+		var queue = Win32MessageQueue.Current;
+		if (queue is null)
+		{
+			return Task.FromException(new InvalidOperationException(
+				"BeginDragAsync needs the message queue of the thread that pumps this window, and this thread has none."));
+		}
+
+		var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		if (!queue.TryPost(() =>
+		{
+			try
+			{
+				BeginDrag();
+				completion.TrySetResult();
+			}
+			catch (Exception exception)
+			{
+				completion.TrySetException(exception);
+			}
+		}))
+		{
+			completion.TrySetException(new InvalidOperationException(
+				"The message queue of this window's thread no longer accepts work, so the drag cannot start."));
+		}
+
+		return completion.Task.WaitAsync(cancellationToken);
 	}
 
 	/// <summary>
