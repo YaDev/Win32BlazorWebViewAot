@@ -34,8 +34,16 @@ internal sealed class CompositionWebViewHost : IDisposable
 			window.AttachComposition(this);
 			Target.Resize(window.ClientRect);
 
-			// A composition-hosted page can only receive a drop because this host registered for it, so it is on by default.
-			AllowDrop = true;
+			// A composition-hosted page can only receive a drop because this host registered for it, so it is on by default. Failing
+			// there costs the window its drops, not the view: registration stays off and the failure is reported once at start.
+			try
+			{
+				AllowDrop = true;
+			}
+			catch (Exception exception)
+			{
+				DropRegistrationFailure = exception;
+			}
 		}
 		catch
 		{
@@ -48,6 +56,12 @@ internal sealed class CompositionWebViewHost : IDisposable
 
 	/// <summary>The composition tree this host renders into.</summary>
 	public CompositionTarget Target { get; }
+
+	/// <summary>
+	/// What the constructor's attempt at drop registration drew, or <see langword="null"/> when it succeeded. A later explicit
+	/// <see cref="AllowDrop"/> that works clears it.
+	/// </summary>
+	internal Exception? DropRegistrationFailure { get; private set; }
 
 	/// <summary>
 	/// Whether the window accepts drags started outside it. Setting it registers or revokes the OLE drop
@@ -93,6 +107,7 @@ internal sealed class CompositionWebViewHost : IDisposable
 				}
 
 				_dropTarget = target;
+				DropRegistrationFailure = null;
 				return;
 			}
 

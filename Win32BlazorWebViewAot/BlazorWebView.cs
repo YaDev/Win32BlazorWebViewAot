@@ -87,13 +87,32 @@ public class BlazorWebView : IAsyncDisposable
 		// WebView2's COM objects are thread-affine, so an await in startup or component code has to come back here.
 		// A host that already installed a context keeps its own. One left over from a loop this thread already finished is the
 		// exception: it posts to a queue whose pump is gone, so every await it carries would be dropped without a word.
-		if (SynchronizationContext.Current is null or Win32SynchronizationContext { IsStale: true })
+		var previousContext = SynchronizationContext.Current;
+		var installsContext = previousContext is null or Win32SynchronizationContext { IsStale: true };
+		if (installsContext)
 		{
 			SynchronizationContext.SetSynchronizationContext(_queue.SynchronizationContext);
 		}
 
 		Window = window;
-		_compositionHost = new CompositionWebViewHost(window);
+		try
+		{
+			_compositionHost = new CompositionWebViewHost(window);
+		}
+		catch
+		{
+			// A view whose construction threw is never started. Left as is, the queue keeps a strong reference to it through
+			// this handler, and the thread carries a context installed for a view that was abandoned. Undo both so a caller
+			// that catches the exception finds the state it had before.
+			_queue.UnhandledException -= HandleQueueUnhandledException;
+			if (installsContext)
+			{
+				SynchronizationContext.SetSynchronizationContext(previousContext);
+			}
+
+			throw;
+		}
+
 		RootComponents.CollectionChanged += HandleRootComponentsChanged;
 	}
 
@@ -374,6 +393,13 @@ public class BlazorWebView : IAsyncDisposable
 
 		// The dispatcher exists from construction, before any service provider is known, so it gets the logger here.
 		_dispatcher.Logger = _logger;
+
+		// Losing drag & drop is the one capability a view can give up without the application noticing, so it is reported once,
+		// here. An explicit AllowDrop that succeeds clears the failure, and then nothing is written.
+		if (_compositionHost.DropRegistrationFailure is { } dropFailure)
+		{
+			_logger.DropRegistrationSkipped(dropFailure);
+		}
 
 		// Asked for before resolving the host page: a page that exists only inside the executable resolves because this
 		// answers, so the order matters and the provider is built once for both uses.
