@@ -76,7 +76,13 @@ internal static class Program
 				switch (messageArgs.TryGetWebMessageAsString())
 				{
 					case "win:drag":
-						window.BeginDrag();
+						// The move loop is modal, so running it here would hold this callback and the browser's message
+						// delivery inside a drag. Posting queues it on this thread after the callback has returned.
+						if (!window.TryPostBeginDrag())
+						{
+							window.BeginDrag();
+						}
+
 						break;
 
 					case "win:minimize":
