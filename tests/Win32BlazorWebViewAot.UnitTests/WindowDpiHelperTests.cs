@@ -143,4 +143,48 @@ public sealed class WindowDpiHelperTests
 	{
 		Assert.Null(WindowDpiHelper.LimitToPixels(null, 144u));
 	}
+
+	/// <summary>
+	/// The one rounding rule behind every device-independent size an application writes down: nearest pixel,
+	/// a halfway value away from zero. Rounding to nearest keeps a size set in DIP the size the window gets;
+	/// rounding up would add a pixel to every axis at once, and truncating would take one away.
+	/// </summary>
+	[Theory]
+	[InlineData(100d, 96u, 100)]
+	[InlineData(400d, 120u, 500)]
+	[InlineData(3d, 192u, 6)]
+	[InlineData(0.5d, 96u, 1)]      // exactly halfway: away from zero
+	[InlineData(5d, 144u, 8)]       // one DIP at 150% is 7.5px
+	[InlineData(3.25d, 192u, 7)]    // 6.5px on a 200% display
+	[InlineData(800d, 0u, 800)]     // a window with no DPI yet reads as the base scale
+	public void RoundDipToPixels_RoundsToTheNearestPixelAwayFromZero(double dip, uint dpi, int expected) =>
+		Assert.Equal(expected, WindowDpiHelper.RoundDipToPixels(dip, dpi));
+
+	/// <summary>
+	/// A limit written in pixels is stored as the DIP intent behind it at the DPI of that moment, so a window
+	/// moved to another scale keeps the size its application meant. Reading it back on the display it was set
+	/// on has to return the same pixel value — an approximation there would move the limit by a pixel each time
+	/// the property is read and written.
+	/// </summary>
+	[Theory]
+	[InlineData(96u)]
+	[InlineData(120u)]
+	[InlineData(144u)]
+	[InlineData(150u)]
+	[InlineData(192u)]
+	public void ToLimitDip_RoundTripsToThePixelValueItWasGiven(uint dpi)
+	{
+		foreach (var pixels in new[] { 1, 8, 200, 640, 1920 })
+		{
+			var stored = Win32Window.ToLimitDip(pixels, dpi);
+
+			Assert.Equal(pixels, WindowDpiHelper.RoundDipToPixels(stored!.Value, dpi));
+		}
+	}
+
+	[Fact]
+	public void ToLimitDip_NoLimit_IsNull()
+	{
+		Assert.Null(Win32Window.ToLimitDip(null, 144u));
+	}
 }
