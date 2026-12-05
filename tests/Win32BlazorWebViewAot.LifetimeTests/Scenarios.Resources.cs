@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -300,7 +301,7 @@ internal static partial class Program
 			}
 
 			// The slice has to be the right ten characters, not merely ten of something.
-			var text = FetchProbe(webView, "range-probe.txt", "bytes=10-19", includeBody: true);
+			var text = FetchProbe(webView, "range-probe.txt", "bytes=10-19", ProbeBody.Full);
 			if (!text.EndsWith("|" + body[10..20], StringComparison.Ordinal))
 			{
 				throw new InvalidOperationException($"The ranged answer ended with '{text}' instead of the bytes 10 through 19.");
@@ -320,6 +321,33 @@ internal static partial class Program
 				throw new InvalidOperationException($"A multi-range request answered '{multi}' instead of the whole file as 200.");
 			}
 
+			// A mid-file range longer than the copy cap is answered through a window over the asset, which is what a media element
+			// asks for when it seeks into a file. Its edges have to be the bytes its offsets name.
+			const long StreamedBytes = 24L << 20;
+			const long StreamedStart = 9_000_000;
+			var streamedPath = WritePatternedServedAsset("range-window-probe.txt", StreamedBytes);
+			try
+			{
+				var edges = FetchProbe(webView, "range-window-probe.txt", $"bytes={StreamedStart}-", ProbeBody.Edges);
+				var expected = string.Create(
+					CultureInfo.InvariantCulture,
+					$"206|bytes {StreamedStart}-{StreamedBytes - 1}/{StreamedBytes}|bytes|{StreamedBytes - StreamedStart}"
+					+ $"|{PatternAt(StreamedStart, 4)}|{PatternAt(StreamedBytes - 4, 4)}");
+				if (edges != expected)
+				{
+					throw new InvalidOperationException(
+						$"A request for bytes={StreamedStart}- of a {StreamedBytes >> 20} MB asset answered '{edges}' "
+						+ $"instead of '{expected}'.");
+				}
+
+				s_notes.Add(
+					$"mid-file range above the cap: bytes={StreamedStart}- of {StreamedBytes >> 20} MB served with its edges intact");
+			}
+			finally
+			{
+				DeleteServedAsset(streamedPath);
+			}
+
 			s_notes.Add("ranged requests: 200 full, 206 slice with Content-Range, 416 past the end, multi-range served whole");
 		}
 		finally
@@ -331,11 +359,11 @@ internal static partial class Program
 	}
 
 	/// <summary>
-	/// A large asset must not hold this thread. The copy into memory used to run inside the request callback, so input and paint waited
-	/// for it; above the library's threshold the answer goes through a deferral with the copy on a pool thread.
-	/// The observable is a WM_TIMER count taken between the two log lines one response spans: receiving the request and writing the
-	/// answer. A callback that copies inline never returns to the loop in between, so no tick can be counted there; a deferred answer
-	/// leaves the loop free for the length of the copy.
+	/// A large asset must not hold this thread. The copy into memory used to run inside the request callback, so input and
+	/// paint waited for it; above the library's threshold the answer goes through a deferral, and a slice above the copy
+	/// cap is streamed instead of copied at all. The observable is a WM_TIMER count between receiving the request — logged by
+	/// this library — and the page holding every byte. Work done inline blocks the loop across both, so no tick can be counted
+	/// in between; work off the thread leaves the pump free while the browser reads.
 	/// </summary>
 	private static void LargeAssetServedWithoutStallingThePump(IServiceProvider services, int delay)
 	{
@@ -394,14 +422,16 @@ internal static partial class Program
 						$"Captured: {phases.Length}.");
 				}
 
-				var ticksInside = phases[answered].Ticks - phases[request].Ticks;
-				gaps.Add($"pass {i}: {ticksInside} tick(s) between receiving and answering");
+				// Counted to delivery rather than to the log line that writes the answer: streaming means there is no long work left
+				// between those two, and an inline copy would still block the loop until every byte had arrived.
+				var ticksInside = Volatile.Read(ref s_timerDispatched) - phases[request].Ticks;
+				gaps.Add($"pass {i}: {ticksInside} tick(s) between receiving the request and delivering all of it");
 				if (ticksInside < 1)
 				{
 					throw new InvalidOperationException(
-						$"Pass {i} dispatched no timer message between receiving the request for '{AssetName}' and answering it: " +
-						$"the copy of {AssetBytes >> 20} MB ran on this thread. Above the threshold it belongs on a pool thread, with the " +
-						"answer handed back through a deferral.");
+						$"Pass {i} dispatched no timer message between receiving the request for '{AssetName}' and the page holding all " +
+						$"{AssetBytes >> 20} MB of it: something ran here. Above the threshold that work belongs on a pool thread, " +
+						"with the answer handed back through a deferral.");
 				}
 
 				// Reset for the next pass so a stray line from an earlier one cannot pair with this one.
@@ -461,6 +491,127 @@ internal static partial class Program
 	}
 
 	/// <summary>
+	/// A response prepared on a pool thread must still be able to answer. The event args arrive as a COM
+	/// wrapper, and its reference outlives the request callback only while somebody holds it, so this forces
+	/// full collections with finalizers between the deferral and the pump turn that answers: an answer that
+	/// let go of its reference when the callback returned could not come back.
+	/// </summary>
+	private static void DeferredAnswerSurvivesCollection(IServiceProvider services, int delay)
+	{
+		// Above the library's 1 MiB threshold, so this response is answered through a deferral. Text of a
+		// known length keeps the byte count readable: the probe measures what the page decoded, and
+		// arbitrary bytes would not survive that as the same number of characters.
+		const int PayloadBytes = 2 * 1024 * 1024;
+		var block = new string(Enumerable.Range(0, 32).Select(i => (char)('a' + (i % 26))).ToArray());
+		var body = string.Concat(Enumerable.Repeat(block, PayloadBytes / block.Length));
+		var path = WriteServedAsset("deferred-collect-probe.txt", Encoding.UTF8.GetBytes(body));
+
+		var window = OpenWindow(services, delay);
+		try
+		{
+			var webView = RequireWebView();
+			StartFetchProbe(webView, "deferred-collect-probe.txt", rangeHeader: null);
+
+			// Pumping in slices with a collection after each one puts a full gen-2 collect and finalizer pass inside the deferral.
+			var collections = 0;
+			var outcome = "PENDING";
+			WaitFor(
+				() =>
+				{
+					Pump.For(TimeSpan.FromMilliseconds(5));
+					GC.Collect(2, GCCollectionMode.Forced, true);
+					GC.WaitForPendingFinalizers();
+					collections++;
+					outcome = Evaluate(webView, $"window['{FetchProbeSlot}']") ?? "PENDING";
+					return outcome != "PENDING";
+				},
+				TimeSpan.FromSeconds(60),
+				"the deferred fetch to settle");
+
+			if (outcome.StartsWith("REJECT", StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException($"The page could not fetch the deferred asset: {outcome}");
+			}
+
+			var expected = $"200|-|bytes|{PayloadBytes}";
+			if (outcome != expected)
+			{
+				throw new InvalidOperationException(
+					$"A deferred answer collected {collections} times before settling came back as '{outcome}' instead of '{expected}'.");
+			}
+
+			s_notes.Add($"deferred answer intact after {collections} forced collections: {outcome}");
+		}
+		finally
+		{
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+			DeleteServedAsset(path);
+		}
+	}
+
+	/// <summary>
+	/// A request for the whole of a large asset must not buffer it. Copying answered correctly but allocated the slice in
+	/// full, so a 64 MB file arrived as 64 MB of managed memory; such an answer now streams through a window over its source.
+	/// The observable is what this process allocated while answering: <c>GC.GetTotalAllocatedBytes</c> counts allocations even
+	/// after they are collected, so a copy cannot hide by having been freed again before the page reports back. Measured over
+	/// several passes and judged on the smallest, because unrelated work here can allocate inside any one window but not all.
+	/// </summary>
+	private static void LargeRangedRequestDoesNotBufferTheAsset(IServiceProvider services, int delay)
+	{
+		const string AssetName = "sparse-probe.bin";
+		const long AssetBytes = 64L << 20;
+		const int Passes = 3;
+
+		var path = WriteSparseServedAsset(AssetName, AssetBytes);
+		var window = OpenWindow(services, delay);
+		try
+		{
+			var webView = RequireWebView();
+
+			// A sparse file reads as zeros at both ends, so the sample confirms real bytes arrived rather than an empty body.
+			var expected = $"206|bytes 0-{AssetBytes - 1}/{AssetBytes}|bytes|{AssetBytes}|0|0";
+			var samples = new List<string>();
+			var smallest = long.MaxValue;
+			for (var pass = 0; pass < Passes; pass++)
+			{
+				// A distinct query string keeps each pass out of the browser's cache; the library strips it before resolving the file.
+				var name = $"{AssetName}?pass={pass}";
+				var before = GC.GetTotalAllocatedBytes(precise: true);
+				StartFetchProbe(webView, name, "bytes=0-", ProbeBody.Bytes);
+				var outcome = AwaitFetchProbe(name);
+				var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+				if (outcome != expected)
+				{
+					throw new InvalidOperationException(
+						$"Pass {pass} asked for bytes=0- of a {AssetBytes >> 20} MB asset and got '{outcome}' instead of '{expected}'.");
+				}
+
+				smallest = Math.Min(smallest, allocated);
+				samples.Add($"pass {pass}: {allocated / 1024} KiB");
+			}
+
+			if (smallest >= WebView2ResourceHandler.MaxInMemoryCopyBytes * 2)
+			{
+				throw new InvalidOperationException(
+					$"Answering bytes=0- of a {AssetBytes >> 20} MB asset allocated at least {smallest >> 20} MB on every pass "
+					+ $"({string.Join(", ", samples)}). Above {WebView2ResourceHandler.MaxInMemoryCopyBytes >> 20} MB the answer should "
+					+ "stream through a window over the file instead of copying it into memory.");
+			}
+
+			s_notes.Add(
+				$"bytes=0- of {AssetBytes >> 20} MB answered {Passes}×; allocated {string.Join("; ", samples)}");
+		}
+		finally
+		{
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+			DeleteServedAsset(path);
+		}
+	}
+
+	/// <summary>
 	/// The site root these scenarios created for a probe, or <see langword="null"/> when the build already had one. A publish embeds
 	/// its content and leaves the folder out, so the probe helpers make it themselves and hand it back afterwards.
 	/// </summary>
@@ -473,6 +624,55 @@ internal static partial class Program
 	/// </summary>
 	private static string WriteServedAsset(string name, byte[] content)
 	{
+		var path = Path.Combine(EnsureServedContentRoot(), name);
+		File.WriteAllBytes(path, content);
+		return path;
+	}
+
+	/// <summary>
+	/// Creates a probe file of <paramref name="size"/> bytes without holding them in memory: the file is extended and left for
+	/// the filesystem to answer with zeros. A scenario that measures allocation needs an asset far larger than the copy it
+	/// forbids, and building one as an array would allocate exactly what the assertion looks for.
+	/// </summary>
+	private static string WriteSparseServedAsset(string name, long size)
+	{
+		var path = Path.Combine(EnsureServedContentRoot(), name);
+		using (var file = new FileStream(path, FileMode.Create, FileAccess.Write))
+		{
+			file.SetLength(size);
+		}
+
+		return path;
+	}
+
+	/// <summary>
+	/// Writes the letter pattern below as <paramref name="size"/> bytes in blocks, so the file is text whose every byte can be
+	/// recomputed from its offset. A streamed range is then checkable at both ends without an asset-sized array.
+	/// </summary>
+	private static string WritePatternedServedAsset(string name, long size)
+	{
+		var path = Path.Combine(EnsureServedContentRoot(), name);
+		using var file = new FileStream(path, FileMode.Create, FileAccess.Write);
+		for (var written = 0L; written < size; written += PatternBlock.Length)
+		{
+			file.Write(PatternBlock, 0, (int)Math.Min(PatternBlock.Length, size - written));
+		}
+
+		return path;
+	}
+
+	/// <summary>One block of the patterned asset: alphabet cycles tiled, so byte at offset n is 'a' + (n % 26).</summary>
+	private static readonly byte[] PatternBlock = Encoding.UTF8.GetBytes(
+		string.Concat(Enumerable.Repeat("abcdefghijklmnopqrstuvwxyz", 4096)));
+
+	/// <summary>The letters a patterned asset holds at <paramref name="start"/>, <paramref name="count"/> of them.</summary>
+	private static string PatternAt(long start, int count) =>
+		string.Concat(Enumerable.Range(0, count).Select(i => (char)('a' + ((start + i) % 26))));
+
+	/// <summary>The site root beside the executable, created when the build left it out — see <see cref="WriteServedAsset"/>.
+	/// </summary>
+	private static string EnsureServedContentRoot()
+	{
 		var directory = Path.Combine(AppContext.BaseDirectory, "wwwroot");
 		if (!Directory.Exists(directory))
 		{
@@ -480,9 +680,7 @@ internal static partial class Program
 			s_provisionedContentRoot = directory;
 		}
 
-		var path = Path.Combine(directory, name);
-		File.WriteAllBytes(path, content);
-		return path;
+		return directory;
 	}
 
 	/// <summary>
@@ -514,30 +712,83 @@ internal static partial class Program
 		s_lastWebView ?? throw new InvalidOperationException("No browser was handed to BlazorWebViewInitialized, so there is no page to run script in.");
 
 	/// <summary>
-	/// Fetches one URL from the live page and reports what came back as <c>status|Content-Range|Accept-Ranges|length[|body]</c>. The
-	/// answer is parked on a window property and read back, because script results settle after this thread has pumped.
+	/// The window property a fetch probe parks its answer on, so the result can be read back after this thread has pumped.
 	/// </summary>
-	private static string FetchProbe(
+	private const string FetchProbeSlot = "__win32aot_fetch_probe";
+
+	/// <summary>
+	/// Starts one fetch in the live page without waiting for it, so a scenario can pump slices or force collections while the
+	/// response is still on its way. <see cref="AwaitFetchProbe"/> reads the outcome of the pass this started.
+	/// </summary>
+	private static void StartFetchProbe(
 		DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> webView,
 		string name,
 		string? rangeHeader,
-		bool includeBody = false)
+		ProbeBody body = ProbeBody.None)
 	{
-		const string Slot = "__win32aot_fetch_probe";
+		var slot = $"window['{FetchProbeSlot}']";
 		var headers = rangeHeader is null ? string.Empty : $", headers: {{ 'Range': '{rangeHeader}' }}";
-		var report = includeBody
-			? "[r.status, r.headers.get('Content-Range') || '-', r.headers.get('Accept-Ranges') || '-', t.length, t].join('|')"
-			: "[r.status, r.headers.get('Content-Range') || '-', r.headers.get('Accept-Ranges') || '-', t.length].join('|')";
+		var meta = "r.status, r.headers.get('Content-Range') || '-', r.headers.get('Accept-Ranges') || '-'";
+
+		string read;
+		switch (body)
+		{
+			case ProbeBody.Full:
+				read = $"r.text().then(t => {slot} = [{meta}, t.length, t].join('|'))";
+				break;
+
+			// The edges of a body prove a window opened at the byte the range named, and keep the answer short enough to carry back
+			// through script evaluation.
+			case ProbeBody.Edges:
+				read = $"r.text().then(t => {slot} = [{meta}, t.length, t.slice(0, 4), t.slice(-4)].join('|'))";
+				break;
+
+			// Binary content is counted in bytes and sampled at both ends; decoding it as text would invent characters.
+			case ProbeBody.Bytes:
+				var sample = $"[{meta}, b.byteLength, v[0], v[v.length - 1]].join('|')";
+				read = $"r.arrayBuffer().then(b => {{ const v = new Uint8Array(b); {slot} = {sample}; }})";
+				break;
+
+			default:
+				read = $"r.text().then(t => {slot} = [{meta}, t.length].join('|'))";
+				break;
+		}
 
 		_ = Evaluate(
 			webView,
-			$"window['{Slot}'] = 'PENDING'; fetch('{name}', {{ cache: 'no-store'{headers} }}) "
-			+ $".then(r => r.text().then(t => window['{Slot}'] = {report}), e => window['{Slot}'] = 'REJECT ' + String(e));",
+			$"{slot} = 'PENDING'; fetch('{name}', {{ cache: 'no-store'{headers} }}).then(r => {read}, "
+			+ $"e => {slot} = 'REJECT ' + String(e));",
 			seconds: 30);
+	}
 
+	/// <summary>
+	/// How much of a response body a fetch probe reports back, and whether it reads the body as text or counts its bytes.
+	/// </summary>
+	private enum ProbeBody
+	{
+		/// <summary>Headers and the character count only.</summary>
+		None,
+
+		/// <summary>The whole body, for content short enough to compare as text.</summary>
+		Full,
+
+		/// <summary>The first and last four characters, for a body too long to hand back entire.</summary>
+		Edges,
+
+		/// <summary>The byte count plus the first and last byte values, for content that is not text.</summary>
+		Bytes,
+	}
+
+	/// <summary>
+	/// Waits for the fetch probe this thread started and reports what came back as
+	/// <c>status|Content-Range|Accept-Ranges|length</c>, plus the body when that probe asked for one.
+	/// </summary>
+	private static string AwaitFetchProbe(string name)
+	{
+		var webView = RequireWebView();
 		string? outcome = null;
 		WaitFor(
-			() => (outcome = Evaluate(webView, $"window['{Slot}']")) is not null && outcome != "PENDING",
+			() => (outcome = Evaluate(webView, $"window['{FetchProbeSlot}']")) is not null && outcome != "PENDING",
 			TimeSpan.FromSeconds(60),
 			$"the page's fetch of '{name}' to settle");
 
@@ -547,6 +798,21 @@ internal static partial class Program
 		}
 
 		return outcome;
+	}
+
+	/// <summary>
+	/// Fetches one URL from the live page and reports what came back as
+	/// <c>status|Content-Range|Accept-Ranges|length[|body]</c>. The answer is parked on a window
+	/// property and read back, because script results settle after this thread has pumped.
+	/// </summary>
+	private static string FetchProbe(
+		DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> webView,
+		string name,
+		string? rangeHeader,
+		ProbeBody body = ProbeBody.None)
+	{
+		StartFetchProbe(webView, name, rangeHeader, body);
+		return AwaitFetchProbe(name);
 	}
 
 }

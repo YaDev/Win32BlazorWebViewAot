@@ -216,6 +216,10 @@ internal static partial class Program
 			("81 The system menu matches the window state", (sp, ms) => SystemMenuMatchesWindowState(sp, ms)),
 			("82 DIP size members round-trip", (sp, ms) => DipSizeMembersRoundTrip(sp, ms)),
 			("83 Posting a drag needs this thread's queue", (sp, ms) => PostedDragNeedsTheThreadsQueue(sp, ms)),
+			("84 A view abandoned by a failed construction leaves nothing behind",
+				(sp, ms) => AbandonedViewLeavesNothingBehind(sp, ms)),
+			("85 A deferred answer survives a forced collection", (sp, ms) => DeferredAnswerSurvivesCollection(sp, ms)),
+			("86 A large ranged request does not buffer the asset", (sp, ms) => LargeRangedRequestDoesNotBufferTheAsset(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),

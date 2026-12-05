@@ -1368,7 +1368,7 @@ internal static partial class Program
 
 			// The same document requested by its full path from the site root. In a publish this is served
 			// from inside the assembly.
-			var nested = FetchProbe(webView, "admin/index.html", rangeHeader: null, includeBody: true);
+			var nested = FetchProbe(webView, "admin/index.html", rangeHeader: null, ProbeBody.Full);
 			if (!nested.StartsWith("200|", StringComparison.Ordinal) || !nested.Contains("nested-host-page-marker", StringComparison.Ordinal))
 			{
 				throw new InvalidOperationException(
@@ -1378,7 +1378,7 @@ internal static partial class Program
 
 			// An asset beside the host page, requested by its full path. A different file with the same name
 			// exists at the site root.
-			var nestedAsset = FetchProbe(webView, "admin/" + FolderProbeName, rangeHeader: null, includeBody: true);
+			var nestedAsset = FetchProbe(webView, "admin/" + FolderProbeName, rangeHeader: null, ProbeBody.Full);
 			if (!nestedAsset.EndsWith("|" + NestedFolderText, StringComparison.Ordinal))
 			{
 				throw new InvalidOperationException(
@@ -1387,7 +1387,7 @@ internal static partial class Program
 			}
 
 			// A bare file name resolves at the site root, as it does for any web page.
-			var rootAsset = FetchProbe(webView, FolderProbeName, rangeHeader: null, includeBody: true);
+			var rootAsset = FetchProbe(webView, FolderProbeName, rangeHeader: null, ProbeBody.Full);
 			if (!rootAsset.EndsWith("|" + RootFolderText, StringComparison.Ordinal))
 			{
 				throw new InvalidOperationException(
