@@ -212,6 +212,7 @@ internal static partial class Program
 			("77 A foreign message cannot destroy or re-run a window", (sp, ms) => ForeignMessageCannotDestroyOrReRunAWindow(sp, ms)),
 			("78 A cancelled close leaves the window closable", (sp, ms) => CancelledCloseLeavesTheWindowClosable(sp, ms)),
 			("79 Session end reaches a live view", (sp, ms) => SessionEndReachesALiveView(sp, ms)),
+			("80 A subclass handles a message the library does not know", (sp, ms) => SubclassHandlesAMessageTheLibraryDoesNotKnow(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),

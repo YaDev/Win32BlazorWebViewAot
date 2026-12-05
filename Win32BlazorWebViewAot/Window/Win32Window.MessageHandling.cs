@@ -290,8 +290,20 @@ public partial class Win32Window
 
 				return 0;
 
+			// Routing for a message this window does not know: the subclass hook first, then the event, then Windows.
 			default:
-				return Native.DefWindowProcW(Handle, message, wParam, lParam);
+				if (TryHandleMessage(message, wParam, lParam, out var handled))
+				{
+					return handled;
+				}
+
+				// WPARAM carries an unsigned pointer-sized value; the event exposes both parameters signed, which is how a subscriber
+				// reads them back into a PostMessage/SendMessage call.
+				var received = new Win32MessageEventArgs(message, unchecked((nint)wParam.Value), lParam.Value);
+				MessageReceived?.Invoke(this, received);
+				return received.Handled
+					? received.Result
+					: Native.DefWindowProcW(Handle, message, wParam, lParam);
 		}
 	}
 
@@ -492,6 +504,32 @@ public partial class Win32Window
 
 	/// <summary>Raised after a DPI change was applied, from <c>WM_DPICHANGED</c>.</summary>
 	public event EventHandler<WindowDpiChangedEventArgs>? DpiChanged;
+
+	/// <summary>
+	/// Raised for a message this window does not handle and no override claimed — the seam for a hot key, a tray-icon callback,
+	/// a power, device or theme change. Set <see cref="Win32MessageEventArgs.Handled"/> to answer it; leaving it false lets Windows
+	/// decide, which is what most of them still need.
+	/// </summary>
+	/// <remarks>
+	/// Runs on the window's own thread inside message dispatch, after <see cref="TryHandleMessage"/>. A subscriber that throws is
+	/// reported like any other handler failure: the message goes to Windows and the window survives.
+	/// </remarks>
+	public event EventHandler<Win32MessageEventArgs>? MessageReceived;
+
+	/// <summary>
+	/// Called before <see cref="MessageReceived"/> for a message this window does not handle. Return true with an answer in
+	/// <paramref name="result"/> to claim it.
+	/// </summary>
+	/// <param name="message">The window message identifier.</param>
+	/// <param name="wParam">First message parameter, as Windows delivered it.</param>
+	/// <param name="lParam">Second message parameter, as Windows delivered it.</param>
+	/// <param name="result">The answer to return; read only when this returns true.</param>
+	/// <returns>True when the override answered. The default answers nothing.</returns>
+	protected virtual bool TryHandleMessage(uint message, WPARAM wParam, LPARAM lParam, out LRESULT result)
+	{
+		result = default;
+		return false;
+	}
 
 	/// <summary>
 	/// Called from <c>WM_QUERYENDSESSION</c>, before the window consents to a logoff or shutdown.
