@@ -352,6 +352,11 @@ internal static partial class Program
 			() => _ = disposed.WindowRect,
 			() => disposed.WindowRect = new DirectN.RECT { left = 0, top = 0, right = 10, bottom = 10 },
 			() => disposed.Resize(400, 300),
+			() => _ = disposed.SizeDip,
+			() => disposed.SizeDip = (10, 10),
+			() => disposed.ResizeDip(10, 10),
+			() => _ = disposed.LocationDip,
+			() => disposed.LocationDip = (0, 0),
 			() => disposed.Move(0, 0),
 			() => disposed.Center(),
 		})
@@ -365,6 +370,109 @@ internal static partial class Program
 			}
 
 			throw new InvalidOperationException("A geometry member accepted a destroyed window instead of throwing ObjectDisposedException.");
+		}
+	}
+
+	/// <summary>
+	/// The device-independent members are the same window geometry read through a scale: assigning
+	/// <c>SizeDip</c> lands on the pixel size that scale implies, reading reports the current pixels converted
+	/// back, and an interactive limit written in DIP reaches <c>WM_GETMINMAXINFO</c> as this display's pixels.
+	/// A window moving between monitors is what those numbers are for, so what is checked here is that the
+	/// conversion runs once, in both directions, and never drifts.
+	/// </summary>
+	private static void DipSizeMembersRoundTrip(IServiceProvider services, int delay)
+	{
+		using var window = new Win32BlazorWebViewAot.Win32Window("Win32BlazorWebViewAot.GeometryDip") { QuitOnDestroy = false };
+
+		window.Show();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		var dpi = window.Dpi;
+
+		// A size written in DIP resizes the window once, to the nearest pixel.
+		window.SizeDip = (900, 600);
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		if (window.WindowRect.Width != WindowDpiHelper.RoundDipToPixels(900, dpi)
+			|| window.WindowRect.Height != WindowDpiHelper.RoundDipToPixels(600, dpi))
+		{
+			throw new InvalidOperationException(
+				$"SizeDip = (900, 600) at DPI {dpi} produced {window.WindowRect.Width}×{window.WindowRect.Height}px; expected " +
+				$"{WindowDpiHelper.RoundDipToPixels(900, dpi)}×{WindowDpiHelper.RoundDipToPixels(600, dpi)}px.");
+		}
+
+		AssertWithinHalfDip(window.SizeDip.Width, 900, "SizeDip width after assigning it");
+		AssertWithinHalfDip(window.SizeDip.Height, 600, "SizeDip height after assigning it");
+
+		// Reading reports the pixels Windows currently has, converted back at this window's scale.
+		window.Resize(1234, 777);
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		AssertWithinHalfDip(window.SizeDip.Width, WindowDpiHelper.PixelToDip(1234, dpi), "SizeDip width after Resize(1234, 777)");
+		var expectedHeightDip = WindowDpiHelper.PixelToDip(777, dpi);
+		AssertWithinHalfDip(window.SizeDip.Height, expectedHeightDip, "SizeDip height after Resize(1234, 777)");
+
+		// A maximized window reports the area it covers rather than the size assigned before it was maximized.
+		var widthBeforeMaximizeDip = window.SizeDip.Width;
+		window.Maximize();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		var maximizedWidthDip = WindowDpiHelper.PixelToDip(window.WindowRect.Width, dpi);
+		AssertWithinHalfDip(window.SizeDip.Width, maximizedWidthDip, "SizeDip width while maximized");
+		if (window.SizeDip.Width <= widthBeforeMaximizeDip)
+		{
+			throw new InvalidOperationException(
+				$"A maximized window reports {window.SizeDip.Width:N1} DIP wide, no more than the {widthBeforeMaximizeDip:N1} DIP it " +
+				"was before, so its size was read from the wrong rectangle.");
+		}
+
+		// Restoring returns the same number that was assigned before the maximize — no drift through the round trip.
+		window.Restore();
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		AssertWithinHalfDip(window.SizeDip.Width, WindowDpiHelper.PixelToDip(1234, dpi), "SizeDip width after restore");
+
+		// A position written in DIP moves the window to the nearest pixel.
+		window.LocationDip = (120, 90);
+		Pump.For(TimeSpan.FromMilliseconds(150));
+		if (window.WindowRect.left != WindowDpiHelper.RoundDipToPixels(120, dpi)
+			|| window.WindowRect.top != WindowDpiHelper.RoundDipToPixels(90, dpi))
+		{
+			throw new InvalidOperationException(
+				$"LocationDip = (120, 90) at DPI {dpi} produced ({window.WindowRect.left},{window.WindowRect.top})px; expected " +
+				$"({WindowDpiHelper.RoundDipToPixels(120, dpi)},{WindowDpiHelper.RoundDipToPixels(90, dpi)})px.");
+		}
+
+		AssertWithinHalfDip(window.LocationDip.X, 120, "LocationDip X after assigning it");
+		AssertWithinHalfDip(window.LocationDip.Y, 90, "LocationDip Y after assigning it");
+
+		// A limit written in DIP reaches Windows as this display's pixels; reading the pixel form leaves the
+		// stored intent alone.
+		window.MinWidthDip = 400;
+		var limits = AskForLimits(window, windowsMaximum: 30000);
+		if (limits.ptMinTrackSize.x != WindowDpiHelper.RoundDipToPixels(400, dpi))
+		{
+			throw new InvalidOperationException(
+				$"MinWidthDip = 400 reached WM_GETMINMAXINFO as {limits.ptMinTrackSize.x}px; expected " +
+				$"{WindowDpiHelper.RoundDipToPixels(400, dpi)}px at DPI {dpi}.");
+		}
+
+		if (window.MinWidth != limits.ptMinTrackSize.x || window.MinWidthDip != 400)
+		{
+			throw new InvalidOperationException(
+				$"Reading the pixel form moved the limit: MinWidth {window.MinWidth} (tracking size {limits.ptMinTrackSize.x}), " +
+				$"MinWidthDip {window.MinWidthDip}.");
+		}
+
+		// The two spellings describe one stored value: writing pixels moves the DIP intent by exactly this display's scale.
+		window.MinWidth = 500;
+		AssertWithinHalfDip(window.MinWidthDip!.Value, WindowDpiHelper.PixelToDip(500, dpi), "MinWidthDip after MinWidth = 500");
+	}
+
+	/// <summary>
+	/// Half a DIP is the most a conversion to whole pixels can lose. More than that means a value was converted twice, or at
+	/// another scale.
+	/// </summary>
+	private static void AssertWithinHalfDip(double actual, double expected, string what)
+	{
+		if (Math.Abs(actual - expected) > 0.5)
+		{
+			throw new InvalidOperationException($"{what} is {actual:N2}; expected {expected:N2} within half a DIP.");
 		}
 	}
 

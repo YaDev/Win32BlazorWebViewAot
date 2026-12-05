@@ -193,16 +193,16 @@ public partial class Win32Window
 		// The stored limits are DIP, so they are converted for the display this window is on now — a limit set at 100 % still means the
 		// same size after a move to 150 %.
 		info.ptMinTrackSize.x = ResolveMinimumTrackSize(
-			WindowDpiHelper.LimitToPixels(_minWidthDip, Dpi), info.ptMinTrackSize.x, minimumWidth);
+			WindowDpiHelper.LimitToPixels(MinWidthDip, Dpi), info.ptMinTrackSize.x, minimumWidth);
 		info.ptMinTrackSize.y = ResolveMinimumTrackSize(
-			WindowDpiHelper.LimitToPixels(_minHeightDip, Dpi), info.ptMinTrackSize.y, minimumHeight);
+			WindowDpiHelper.LimitToPixels(MinHeightDip, Dpi), info.ptMinTrackSize.y, minimumHeight);
 
-		if (WindowDpiHelper.LimitToPixels(_maxWidthDip, Dpi) is { } maxWidth)
+		if (WindowDpiHelper.LimitToPixels(MaxWidthDip, Dpi) is { } maxWidth)
 		{
 			info.ptMaxTrackSize.x = maxWidth;
 		}
 
-		if (WindowDpiHelper.LimitToPixels(_maxHeightDip, Dpi) is { } maxHeight)
+		if (WindowDpiHelper.LimitToPixels(MaxHeightDip, Dpi) is { } maxHeight)
 		{
 			info.ptMaxTrackSize.y = maxHeight;
 		}

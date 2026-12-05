@@ -214,6 +214,7 @@ internal static partial class Program
 			("79 Session end reaches a live view", (sp, ms) => SessionEndReachesALiveView(sp, ms)),
 			("80 A subclass handles a message the library does not know", (sp, ms) => SubclassHandlesAMessageTheLibraryDoesNotKnow(sp, ms)),
 			("81 The system menu matches the window state", (sp, ms) => SystemMenuMatchesWindowState(sp, ms)),
+			("82 DIP size members round-trip", (sp, ms) => DipSizeMembersRoundTrip(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),
