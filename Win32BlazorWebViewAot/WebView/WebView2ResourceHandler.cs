@@ -14,6 +14,13 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 	/// </summary>
 	internal const long InMemoryCopyThresholdBytes = 1024 * 1024;
 
+	/// <summary>
+	/// The largest slice worth copying before answering. Above it the copy is the memory: a media element asking for
+	/// <c>bytes=0-</c> on a large asset would otherwise buffer the whole file in the large object heap, and a window over
+	/// the source answers just as well. Internal so tests and the lifetime harness can name the boundary rather than guess.
+	/// </summary>
+	internal const long MaxInMemoryCopyBytes = 8 * 1024 * 1024;
+
 	/// <summary>Read block for content copies — the same size <see cref="Stream.CopyTo(Stream)"/> uses.</summary>
 	private const int CopyBlockBytes = 81920;
 
@@ -21,6 +28,22 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 	private readonly IComObject<ICoreWebView2Environment> _environment = environment;
 	private readonly ILogger _logger = logger;
 	private readonly Win32Dispatcher? _dispatcher = dispatcher;
+
+	/// <summary>
+	/// The stream to answer with: a copy of the slice below <see cref="MaxInMemoryCopyBytes"/>, a window over the source
+	/// above it. Either result owns <paramref name="content"/>.
+	/// </summary>
+	internal static Stream ServeRange(Stream content, long start, long length)
+	{
+		// A negative length means "to the end" on a stream that cannot state its size, so there is no window to compute and the
+		// copy is the only answer. It falls in this branch by being small.
+		if (length <= MaxInMemoryCopyBytes)
+		{
+			return CopyRange(content, start, length);
+		}
+
+		return new BoundedRangeStream(content, start, length);
+	}
 
 	/// <summary>
 	/// Asks the browser to route this application's own requests through <see cref="Handle"/>. Scoped to the origin rather than
@@ -41,7 +64,8 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 	/// <summary>
 	/// Serves one request. Returns without touching the response when Blazor has nothing for the URI, which lets the
 	/// browser handle it normally (a real network URL, for instance). A response above
-	/// <see cref="InMemoryCopyThresholdBytes"/> is answered through a deferral with the copy off this thread.
+	/// <see cref="InMemoryCopyThresholdBytes"/> is answered through a deferral with the work off this thread, and one above
+	/// <see cref="MaxInMemoryCopyBytes"/> is streamed through a window instead of copied.
 	/// </summary>
 	public void Handle(ICoreWebView2WebResourceRequestedEventArgs eventArgs)
 	{
@@ -85,7 +109,7 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 
 		using (args)
 		{
-			WriteResponse(args, CopyRange(content, plan.Start, plan.Length), plan, requestUri);
+			WriteResponse(args, ServeRange(content, plan.Start, plan.Length), plan, requestUri);
 		}
 	}
 
@@ -297,7 +321,9 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 
 	/// <summary>
 	/// Writes the response for the browser. The stream handed over stays owned by the wrapper around it: the browser seeks and
-	/// rewinds that stream, so there is no point at which this code could release it. The caller owns the event args.
+	/// rewinds that stream, so there is no point at which this code could release it. That wrapper therefore carries the
+	/// asset's source along with it, released when the browser lets go — which is what a streamed range costs. The caller
+	/// owns the event args.
 	/// </summary>
 	private void WriteResponse(
 		IComObject<ICoreWebView2WebResourceRequestedEventArgs> eventArgs,
@@ -372,11 +398,11 @@ internal sealed class WebView2ResourceHandler(WebView2AotBlazorManager manager, 
 		Stream? served = null;
 		try
 		{
-			served = await Task.Run(() => CopyRange(content, plan.Start, plan.Length)).ConfigureAwait(false);
+			served = await Task.Run(() => ServeRange(content, plan.Start, plan.Length)).ConfigureAwait(false);
 		}
 		catch (Exception exception)
 		{
-			// CopyRange owns the source only once it starts running.
+			// ServeRange owns the source only once it starts running.
 			content.Dispose();
 			_logger.OffUiThreadReadFailed(exception, requestUri);
 		}
