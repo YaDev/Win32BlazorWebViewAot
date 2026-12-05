@@ -140,6 +140,39 @@ public sealed class Win32WindowTests
 	public void NeedsBrowserAccelerator_OtherMessage_IsNotOffered(uint messageId) =>
 		Assert.False(Win32Window.NeedsBrowserAccelerator(messageId));
 
+	// Close is a decision over three facts: whether a close is already under way, whether the application cancelled this one
+	// (Closing event or OnCloseRequested), and whether destruction has to wait for asynchronous teardown.
+	[Fact]
+	public void DecideClose_FirstCloseWithNothingInItsWay_DestroyNow() =>
+		Assert.Equal(Win32Window.CloseDecision.DestroyNow, Win32Window.DecideClose(alreadyClosing: false, cancelledByApp: false, defersDestruction: false));
+
+	[Fact]
+	public void DecideClose_FirstCloseCancelledByApplication_Cancelled() =>
+		// A cancelled close destroys nothing and, because HandleClose clears the latch on this answer, leaves the window able
+		// to be closed again later.
+		Assert.Equal(Win32Window.CloseDecision.Cancelled, Win32Window.DecideClose(alreadyClosing: false, cancelledByApp: true, defersDestruction: false));
+
+	[Fact]
+	public void DecideClose_CancelAfterACloseIsUnderWay_Ignored() =>
+		// The first close owns the shutdown. A later WM_CLOSE — a second Alt+F4, a taskbar "close window" — must not run the
+		// hooks again, and must not cancel a teardown already in flight either.
+		Assert.Equal(Win32Window.CloseDecision.Ignore, Win32Window.DecideClose(alreadyClosing: true, cancelledByApp: true, defersDestruction: false));
+
+	[Fact]
+	public void DecideClose_SecondCloseWhileTeardownDefers_Ignored() =>
+		Assert.Equal(Win32Window.CloseDecision.Ignore, Win32Window.DecideClose(alreadyClosing: true, cancelledByApp: false, defersDestruction: true));
+
+	[Fact]
+	public void DecideClose_FirstCloseThatDefers_Defer() =>
+		// Teardown of a live view is asynchronous: the owner calls DestroyWindow itself once that work finishes.
+		Assert.Equal(Win32Window.CloseDecision.Defer, Win32Window.DecideClose(alreadyClosing: false, cancelledByApp: false, defersDestruction: true));
+
+	[Fact]
+	public void DecideClose_CancelAndDeferTogether_CancelledWins() =>
+		// A cancelling handler means "stay open", so nothing may be scheduled for destruction; the defer answer would leave a
+		// window that is closing but was never asked to close again.
+		Assert.Equal(Win32Window.CloseDecision.Cancelled, Win32Window.DecideClose(alreadyClosing: false, cancelledByApp: true, defersDestruction: true));
+
 	private static DirectN.RECT WorkArea(int left = 0, int top = 0, int right = 1920, int bottom = 1080) =>
 		new() { left = left, top = top, right = right, bottom = bottom };
 

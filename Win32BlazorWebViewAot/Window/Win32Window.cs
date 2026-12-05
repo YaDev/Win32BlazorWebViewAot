@@ -62,6 +62,9 @@ public partial class Win32Window : IDisposable
 
 	private bool _closeRequested;
 
+	// The show state last reported by WM_SIZE. StateChanged fires on a change of this value, not on every step of a border drag.
+	private WindowShowState _showState;
+
 	/// <summary>
 	/// Whether <see cref="Run"/> should still put this window on screen. Only <see cref="Show"/> and <see cref="Hide"/> write it, so the
 	/// last of those calls before <see cref="Run"/> is what decides; after that the value is never read again.
