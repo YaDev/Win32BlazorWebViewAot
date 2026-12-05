@@ -1,6 +1,6 @@
 # Win32BlazorWebViewAot
 
-Hybrid Blazor/Web Windows apps that run under Native AOT.
+Hybrid Blazor/Web apps and windows that run under Native AOT.
 
 Native AOT compiles .NET code ahead of time into machine code, so the built app runs without a just-in-time (JIT) compiler. No WinForms,
 no WPF, and no COM interop that relies on reflection.
