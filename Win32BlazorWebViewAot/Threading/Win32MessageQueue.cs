@@ -166,6 +166,16 @@ public sealed class Win32MessageQueue : IDisposable
 	/// <summary>Raised when a queued callback throws and nothing else observed it.</summary>
 	public event EventHandler<Win32UnhandledExceptionEventArgs>? UnhandledException;
 
+	// The behavior applied when UnhandledExceptionPolicy holds a value this build does not define.
+	internal const Win32UnhandledExceptionBehavior DefaultUnhandledExceptionPolicy =
+		Win32UnhandledExceptionBehavior.ExitProcess;
+
+	/// <summary>
+	/// What every queue in the process does with a failure no handler claimed. The default is the same whether the
+	/// application was compiled just-in-time or with Native AOT, so one build fails the way its developer read about it.
+	/// </summary>
+	public static Win32UnhandledExceptionBehavior UnhandledExceptionPolicy { get; set; } = DefaultUnhandledExceptionPolicy;
+
 	/// <summary><see langword="true"/> once the queue stopped accepting work.</summary>
 	public bool IsComplete => _complete;
 
@@ -511,23 +521,68 @@ public sealed class Win32MessageQueue : IDisposable
 		RethrowAsUnhandled(exception);
 	}
 
+	// 0x80131623 is the code Environment.FailFast reports, so exit-code tooling reads a managed abort either way.
+	// FailFast itself is avoided: Windows shows a fastfail as a stack-overrun dialog that waits for a click.
+	private const int UnhandledFailureExitCode = unchecked((int)0x80131623);
+
+	// How long the exit thread lets the reporting window procedure return to its pump before ending the process.
+	private static readonly TimeSpan TerminationGrace = TimeSpan.FromMilliseconds(250);
+
 	/// <summary>
-	/// Ends the process for a failure no handler claimed. Throwing inside a task would confine it to that task, which nobody awaits,
-	/// so under JIT the throw is raised on a thread-pool thread and the runtime's unhandled-exception path runs — a debugger or the
-	/// host's crash handler sees it and a crash dump is written. Native AOT leaves a process running after an escaped exception, so
-	/// there the failure is written to standard error and <see cref="Environment.Exit(int)"/> ends the process, after running any
-	/// <see cref="AppDomain.ProcessExit"/> handler the application registered.
+	/// Ends the process for a failure no handler claimed, as <see cref="UnhandledExceptionPolicy"/> directs. Ending it
+	/// never runs on the calling thread: this is reached from inside a window procedure, and an application's
+	/// <see cref="AppDomain.ProcessExit"/> handlers run synchronously on whichever thread calls
+	/// <see cref="Environment.Exit(int)"/>, so a handler that marshals to the UI thread would wait for a pump standing
+	/// inside the exit call.
 	/// </summary>
 	public static void RethrowAsUnhandled(Exception exception)
 	{
-		if (RuntimeFeature.IsDynamicCodeSupported)
+		_ = TryResolvePolicy(UnhandledExceptionPolicy, out var policy);
+
+		switch (policy)
 		{
-			// preferLocal: false keeps the throw out of this thread's local work queue, so no pump turn runs it back here.
-			ThreadPool.UnsafeQueueUserWorkItem(
-				static state => ExceptionDispatchInfo.Throw((Exception)state!), exception, preferLocal: false);
-			return;
+			case Win32UnhandledExceptionBehavior.Ignore:
+				return;
+
+			case Win32UnhandledExceptionBehavior.ExitProcess:
+				ExitOnBackgroundThread(exception);
+				return;
+
+			default:
+				PromoteOnWorkerThread(exception);
+				return;
+		}
+	}
+
+	/// <summary>
+	/// Maps a configured behavior to one this build acts on. Nothing depends on which runtime the assembly runs on, so
+	/// an application that picks a behavior gets it under just-in-time compilation and under Native AOT alike.
+	/// </summary>
+	/// <returns><see langword="false"/> when <paramref name="configured"/> is not a defined member;
+	/// <paramref name="resolved"/> then holds the default.</returns>
+	internal static bool TryResolvePolicy(
+		Win32UnhandledExceptionBehavior configured,
+		out Win32UnhandledExceptionBehavior resolved)
+	{
+		if (Enum.IsDefined(configured))
+		{
+			resolved = configured;
+			return true;
 		}
 
+		resolved = DefaultUnhandledExceptionPolicy;
+		return false;
+	}
+
+	/// <summary>Raises the failure on a worker thread so the runtime's unhandled-exception path runs.</summary>
+	private static void PromoteOnWorkerThread(Exception exception) =>
+		// preferLocal: false keeps the throw out of this thread's local work queue, so no pump turn runs it back here.
+		ThreadPool.UnsafeQueueUserWorkItem(
+			static state => ExceptionDispatchInfo.Throw((Exception)state!), exception, preferLocal: false);
+
+	/// <summary>Writes the failure where a console run would read it, then ends the process from another thread.</summary>
+	private static void ExitOnBackgroundThread(Exception exception)
+	{
 		try
 		{
 			// Nothing else reports the failure here, so the exception text goes where the runtime would have written it.
@@ -538,10 +593,39 @@ public sealed class Win32MessageQueue : IDisposable
 			// A closed standard error must not keep a process alive that is already ending.
 		}
 
-		// 0x80131623 is the code Environment.FailFast reports, so exit-code tooling still reads a managed abort. FailFast itself is
-		// avoided: Windows shows a fastfail as a stack-overrun dialog that waits for a click.
-		Environment.Exit(unchecked((int)0x80131623));
+		// A dedicated thread rather than a pool worker: an application this broken may have no worker free. The grace period
+		// gives the window procedure that reported its turn to return, so exit handlers marshalling to the UI thread find
+		// that pump running.
+		new Thread(() =>
+		{
+			Thread.Sleep(TerminationGrace);
+			Environment.Exit(UnhandledFailureExitCode);
+		})
+		{ IsBackground = true, Name = "Win32BlazorWebViewAot unclaimed failure" }.Start();
 	}
+}
+
+/// <summary>What a message queue does with a failure that no handler claimed.</summary>
+public enum Win32UnhandledExceptionBehavior
+{
+	/// <summary>
+	/// Raise the exception on a worker thread so the runtime's own unhandled-exception path runs. Under just-in-time
+	/// compilation that ends the process and a debugger or crash handler can write a dump; under Native AOT it reports
+	/// the failure — standard error and <see cref="AppDomain.UnhandledException"/> — then raises a kernel hard error whose
+	/// dialog Windows shows on the desktop, while the process itself keeps running — both measured rather than assumed.
+	/// Choose <see cref="ExitProcess"/> to end either build without a dialog.
+	/// </summary>
+	FailFast,
+
+	/// <summary>Write the exception to standard error, then end the process with <see cref="Environment.Exit(int)"/>,
+	/// which runs any <see cref="AppDomain.ProcessExit"/> handler the application registered. This is the default: it
+	/// ends a just-in-time and a Native AOT build alike, with the same exit code.</summary>
+	ExitProcess,
+
+	/// <summary>Leave the process running. The report still reaches
+	/// <see cref="Win32MessageQueue.UnhandledException"/> subscribers; past them the failure is dropped and the pump keeps
+	/// working.</summary>
+	Ignore,
 }
 
 /// <summary>Carries an exception raised by queued work and lets a handler mark it handled.</summary>

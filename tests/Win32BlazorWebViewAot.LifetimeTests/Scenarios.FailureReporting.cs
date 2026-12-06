@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using LifetimeTests.Components;
@@ -172,12 +173,37 @@ internal static partial class Program
 	private const string ProbeSuppress = "suppress";
 	private const string ProbeSurvived = "SURVIVED";
 
+	// Modes that leave the failure unclaimed so the configured policy alone explains what happened to the child.
+	private const string ProbePolicyFailFast = "policy-failfast";
+	private const string ProbePolicyExitProcess = "policy-exitprocess";
+	private const string ProbePolicyIgnore = "policy-ignore";
+	private const string ProbeProcessExitDispatch = "process-exit-dispatch";
+	private const string HandlerCompleted = "HANDLER-COMPLETED";
+	private const string HandlerTimedOut = "HANDLER-TIMEOUT";
+
+	// The code Environment.FailFast reports, which is what the ExitProcess policy ends with so tooling reads a managed abort.
+	private const int UnclaimedFailureExit = unchecked((int)0x80131623);
+
+	// A probe child that aborts must not stop on a Windows Error Reporting dialog: nobody is watching these runs. The kernel
+	// hard-error box is a separate path and survives both settings, so no scenario may cause one — see
+	// UnclaimedFailureEndsProcessUnderEachPolicy.
+	private const uint SemFailCriticalErrors = 0x0001;
+	private const uint SemNoGpFaultErrorBox = 0x0002;
+
+	// WerSetFlags value that disables the error-reporting user interface, which SetErrorMode alone does not cover.
+	private const uint WerFaultReportingNoUi = 32;
+
 	/// <summary>
 	/// Child-process mode: queue work that throws, then pump. With no subscriber the promotion ends this process; with one that marks
 	/// the failure handled, the run reaches its end and prints <see cref="ProbeSurvived"/>.
 	/// </summary>
 	private static int RunCrashProbe(string mode)
 	{
+		// Set before anything can fail, so reporting stays out of the way of an abort that is the whole point of a probe. Both
+		// calls are process-wide and inherited by any further child.
+		_ = SetErrorMode(SemFailCriticalErrors | SemNoGpFaultErrorBox);
+		_ = WerSetFlags(WerFaultReportingNoUi);
+
 		var queue = Win32MessageQueue.GetOrCreateForCurrentThread();
 		var claimed = 0;
 
@@ -199,6 +225,20 @@ internal static partial class Program
 		{
 			Console.WriteLine($"REPORTED {args.Exception.GetType().Name}: {args.Exception.Message}");
 		};
+
+		var policy = ResolveProbePolicy(mode);
+		if (policy is not null)
+		{
+			Win32MessageQueue.UnhandledExceptionPolicy = policy.Value;
+
+			// Deliberately unclaimed: these probes are about what the policy does, not about a claim being honored.
+			queue.UnhandledException += observer;
+		}
+
+		if (mode.Equals(ProbeProcessExitDispatch, StringComparison.Ordinal))
+		{
+			AddProcessExitHandlerThatDispatches(queue);
+		}
 
 		if (teardown)
 		{
@@ -237,6 +277,39 @@ internal static partial class Program
 
 		Console.WriteLine(ProbeSurvived);
 		return 0;
+	}
+
+	/// <summary>The policy a probe mode runs under; <see langword="null"/> for the modes predating the policy knob.</summary>
+	private static Win32UnhandledExceptionBehavior? ResolveProbePolicy(string mode) => mode switch
+	{
+		ProbePolicyFailFast => Win32UnhandledExceptionBehavior.FailFast,
+		ProbePolicyExitProcess => Win32UnhandledExceptionBehavior.ExitProcess,
+		ProbePolicyIgnore => Win32UnhandledExceptionBehavior.Ignore,
+		ProbeProcessExitDispatch => Win32UnhandledExceptionBehavior.ExitProcess,
+		_ => null,
+	};
+
+	/// <summary>
+	/// Registers an exit handler that marshals to this thread's queue and waits for the work to run. A process ending inside a
+	/// window procedure leaves that wait standing on the very thread it is waiting for, which is how shutdown hangs.
+	/// </summary>
+	private static void AddProcessExitHandlerThatDispatches(Win32MessageQueue queue)
+	{
+		AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+		{
+			using var ran = new ManualResetEventSlim();
+
+			if (!queue.TryPost(ran.Set))
+			{
+				Console.WriteLine("HANDLER-REFUSED the queue would not take the work.");
+			}
+			else
+			{
+				Console.WriteLine(ran.Wait(TimeSpan.FromSeconds(5)) ? HandlerCompleted : HandlerTimedOut);
+			}
+
+			Console.Out.Flush();
+		};
 	}
 
 	/// <summary>Runs this executable again in probe mode and returns its exit code plus both output streams.</summary>
@@ -489,5 +562,87 @@ internal static partial class Program
 
 		window.Close();
 		WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close after the log check");
+	}
+
+	// What an unclaimed failure does is one setting (Win32MessageQueue.UnhandledExceptionPolicy), not a consequence of which
+	// generator built the assembly, so each value gets its own child process. The failure stays unclaimed in every phase, so
+	// only the policy can explain the exit code.
+	private static void UnclaimedFailureEndsProcessUnderEachPolicy(IServiceProvider services, int delay)
+	{
+		// FailFast is asserted only where it can be watched quietly. A just-in-time build dies here with exit 0xE0434352.
+		// Native AOT reports the escaped exception on its worker thread, then raises a kernel hard error that Windows shows as
+		// a modal box no setting inside this process suppresses — measured with SEM_FAILCRITICALERRORS,
+		// SEM_NOGPFAULTERRORBOX, and WerSetFlags for both WER_FAULT_REPORTING_NO_UI and WER_FAULT_REPORTING_FLAG_QUEUE. How a
+		// configured behavior resolves is covered by unit tests on both shapes, and making ExitProcess the default rests on that
+		// divergence — see Win32MessageQueue.UnhandledExceptionPolicy.
+		if (RuntimeFeature.IsDynamicCodeSupported)
+		{
+			var failFast = RunCrashProbeChild(ProbePolicyFailFast);
+			if (!failFast.Output.Contains("FATAL AppDomain.UnhandledException", StringComparison.Ordinal)
+				|| !failFast.Output.Contains(CrashProbeMarker, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException(
+					$"The FailFast policy never reached the runtime's unhandled path: exit {failFast.ExitCode} " +
+					$"({Summarize(probeOutput: failFast.Output)}).");
+			}
+
+			if (failFast.ExitCode == 0)
+			{
+				throw new InvalidOperationException(
+					$"The FailFast policy did not end this just-in-time child: exit {failFast.ExitCode} " +
+					$"({Summarize(probeOutput: failFast.Output)}).");
+			}
+
+			s_notes.Add($"FailFast child exited {failFast.ExitCode} after the runtime reported its escaped exception");
+		}
+		else
+		{
+			s_notes.Add("FailFast probe not run under Native AOT: it ends in a kernel hard error whose dialog cannot be suppressed");
+		}
+
+		var exited = RunCrashProbeChild(ProbePolicyExitProcess);
+		if (exited.ExitCode != UnclaimedFailureExit || !exited.Output.Contains(CrashProbeMarker, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException(
+				$"The ExitProcess policy did not end the child with {UnclaimedFailureExit}: exit {exited.ExitCode} " +
+				$"({Summarize(probeOutput: exited.Output)}).");
+		}
+
+		var ignored = RunCrashProbeChild(ProbePolicyIgnore);
+		if (ignored.ExitCode != 0
+			|| !ignored.Output.Contains("REPORTED", StringComparison.Ordinal)
+			|| !ignored.Output.Contains(ProbeSurvived, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException(
+				$"The Ignore policy did not leave the child running with its report: exit {ignored.ExitCode} " +
+				$"({Summarize(probeOutput: ignored.Output)}).");
+		}
+
+		s_notes.Add($"ExitProcess child exited {exited.ExitCode}, Ignore child ran on after its report");
+	}
+
+	// Ending a process runs the application's exit handlers on whichever thread asked for that exit. Asked from inside a
+	// window procedure, an exit handler that marshals to the UI thread waits for a pump standing inside the exit call, so
+	// termination has to move off the reporting thread. The child prints which of the two happened; a timeout means its UI
+	// thread never came back.
+	private static void ProcessExitHandlerDispatchingToUiThreadDoesNotHang(IServiceProvider services, int delay)
+	{
+		var probe = RunCrashProbeChild(ProbeProcessExitDispatch);
+
+		if (!probe.Output.Contains(HandlerCompleted, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException(
+				$"An exit handler that dispatches to the UI thread did not finish its work: exit {probe.ExitCode} " +
+				$"({Summarize(probeOutput: probe.Output)}).");
+		}
+
+		if (probe.ExitCode != UnclaimedFailureExit)
+		{
+			throw new InvalidOperationException(
+				$"The child exited {probe.ExitCode} instead of {UnclaimedFailureExit} after its exit handler ran " +
+				$"({Summarize(probeOutput: probe.Output)}).");
+		}
+
+		s_notes.Add($"exit handler reached the UI thread and the child exited {probe.ExitCode} inside the timeout");
 	}
 }

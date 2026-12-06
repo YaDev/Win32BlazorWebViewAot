@@ -128,4 +128,11 @@ internal static partial class Log
 
 	[LoggerMessage(36, LogLevel.Warning, "Cancelled the download started by '{uri}'.", EventName = nameof(DownloadCancelled))]
 	public static partial void DownloadCancelled(this ILogger logger, string? uri);
+
+	// One of the two shutdown races is recognised only by reading a sentence from ASP.NET Core, so the first failure excused
+	// that way states that this build depends on that wording. Later suppressions stay at Debug: the dependence is one fact
+	// per process.
+	[LoggerMessage(37, LogLevel.Warning, "Excused a shutdown race by matching framework wording '{wording}'.",
+		EventName = nameof(ShutdownRaceWordingDependence))]
+	public static partial void ShutdownRaceWordingDependence(this ILogger logger, Exception exception, string wording);
 }

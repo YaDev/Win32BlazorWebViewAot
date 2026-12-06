@@ -146,6 +146,13 @@ internal static partial class Program
 	[DllImport("kernel32.dll")]
 	private static extern uint GetCurrentThreadId();
 
+	[DllImport("kernel32.dll")]
+	private static extern uint SetErrorMode(uint uMode);
+
+	// SetErrorMode alone leaves the error-reporting user interface enabled, so a crashing probe still gets a dialog.
+	[DllImport("kernel32.dll")]
+	private static extern int WerSetFlags(uint dwFlags);
+
 	[DllImport("user32.dll")]
 	private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
 
