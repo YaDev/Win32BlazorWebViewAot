@@ -1,8 +1,9 @@
 @inject AppWindow Window
 
-@* No dblclick handler here on purpose: the mousedown below hands the pointer to the native move loop, so a DOM
-   click pair never completes. Win32Window.BeginDrag re-detects the double-click from Win32 facts and maximizes or
-   restores itself — exactly what a native caption does. *@
+@* No dblclick handler here on purpose: the mousedown below asks for the native move loop, so a DOM click pair
+   never completes. The ask is queued (AppWindow.BeginDrag posts TryPostBeginDrag) because this handler arrives as a Blazor
+   event over the browser's message channel, and a modal loop run inside it would hold that channel. BeginDrag
+   re-detects the double-click from Win32 facts and maximizes or restores itself — exactly what a native caption does. *@
 <div class="titlebar"
      @onmousedown="Window.BeginDrag">
 	<span class="title">Win32BlazorWebViewAot Sample</span>

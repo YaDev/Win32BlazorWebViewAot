@@ -16,11 +16,11 @@ on `Main`.
 
 ## A JS call into .NET does nothing at all under Native AOT, with no exception anywhere
 
-If the method returns a value type — `Task<int>` is the common one — Blazor has to box the result off a non-generic `Task`, and it does
-that through a private generic helper it builds by reflection. Under Native AOT such an instantiation exists only if something roots it,
-and when it does not the exception lands on an internal continuation that no code awaits: **no reply is sent**, so your promise never settles and
-even `.catch()` never runs. Returning one of those is fine; returning your own struct or
-some other value type requires a root in your app:
+If the method returns a value type — `Task<int>` is the common one — Blazor boxes the result off a non-generic `Task`
+through a private generic helper it builds by reflection. Under Native AOT that instantiation exists only if something roots
+it; when nothing does, the exception lands on an internal continuation no code awaits, so **no reply is sent**: your promise
+never settles and even `.catch()` never runs. Returning one of those is fine; returning your own struct or another value
+type needs a root in your app:
 
 ```csharp
 [DynamicDependency(DynamicallyAccessedMemberTypes.All,
@@ -37,7 +37,11 @@ adds two numbers. Returning `Task<string>` avoids the root entirely.
 You do not have to give it up. `BlazorWebView` installs a queue's `SynchronizationContext` only when the thread has **none** — so install yours before creating the view and ours is skipped, and component work then flows through whatever you installed. Two consequences worth knowing:
 
 - A replaced context is never restored, because awaits already handed to a queue must return to it. If your host swaps contexts mid-flight, finish or cancel pending component work first.
-- A borderless window also needs a WinRT dispatcher queue on its thread; a plain Win32 pump is not one, so that queue is created and kept for the life of the **thread**, not of the window. Closing a window does not release it: CoreMessaging finishes a dispatcher shutdown asynchronously from its own window procedure, so letting go of the controller while the thread keeps pumping lets that deferred completion run against freed memory — an access violation no `catch` can reach. If your host owns dispatcher queues on this thread, create yours before the first window and it is used instead.
+- A borderless window also needs a WinRT dispatcher queue on its thread, which a plain Win32 pump is not, so that queue is
+created and kept for the life of the **thread**, not of the window. Closing a window does not release it: CoreMessaging
+finishes a dispatcher shutdown asynchronously from its own window procedure, so dropping the controller while the thread
+keeps pumping lets that deferred completion run against freed memory — an access violation no `catch` can reach. If your
+host owns dispatcher queues on this thread, create yours before the first window and it is used instead.
 
 ## A field my own constructor assigns reads null inside `OnCreate`
 
@@ -65,10 +69,11 @@ A raw `ProjectReference` does not import the package's `build/*.props` and `*.ta
 
 ## The app gets the package through another project and nothing is wired up
 
-It should be now: the build files are included under both `build/` (direct reference) and `buildTransitive/` (a reference that arrives
-through one of your own projects), so a shared UI library can hold the `PackageReference` while the application keeps its content
-embedding and loader copy. If it is not happening, check that the referencing project restored after upgrading — build assets are
-captured in `obj/project.assets.json`. A raw `ProjectReference` to the sources still needs the manual import above.
+It should be: build files ship under both `build/` (direct reference) and `buildTransitive/` (a reference arriving through
+one of your own projects), so a shared UI library can hold the `PackageReference` while the application keeps content
+embedding and the loader copy. If it is not happening, check that the referencing project restored after upgrading — build
+assets are captured in `obj/project.assets.json`. A raw `ProjectReference` to the sources still needs the manual import
+above.
 
 ## `StaticWebAssetBasePath` I set has no effect
 
@@ -79,11 +84,11 @@ existing root.
 ## `WebView2Loader.dll` was not found
 
 The probe looks, in order: for a native library your single-file app already bundles; beside the executable and under
-`runtimes\win-<arch>\native`; then for a copy embedded in **your own** assembly — which is what the build adds when you publish with a
-`RuntimeIdentifier`. So this failure means one of two things: a framework-dependent output is missing that architecture's DLL (look under
-`runtimes\`), or you set `Win32BlazorWebViewAotEmbedWebView2Loader=false` and shipped without it. A build that cannot find a copy to embed
-reports the failure — "found no win-x64 WebView2Loader.dll to embed" — and leaves the loose DLL in place rather than producing an exe that cannot start;
-`Win32BlazorWebViewAotLoaderDir` sets a folder to search for a copy kept elsewhere.
+`runtimes\win-<arch>\native`; then for a copy embedded in **your own** assembly, which is what the build adds when you
+publish with a `RuntimeIdentifier`. So this failure means either a framework-dependent output missing that architecture's
+DLL (look under `runtimes\`), or `Win32BlazorWebViewAotEmbedWebView2Loader=false` shipped without the file. A build that
+finds nothing to embed reports it — "found no win-x64 WebView2Loader.dll to embed" — and leaves the loose DLL in place
+rather than producing an exe that cannot start; `Win32BlazorWebViewAotLoaderDir` points at a folder holding a copy.
 
 ## The window opens and stays empty, with nothing in the log
 
@@ -110,6 +115,43 @@ What you registered in dependency injection is the template every window copies;
 shared one mutable instance, so a change made for one window — including developer tools, which used to be written into that object —
 appeared in every later window in the process. That no longer happens: developer tools are unlocked on each view's own copy.
 
+## An iframe in my page shows nothing, a permission never asks, or a download does nothing
+
+Since 1.2.0 all three are refused by default, and a desktop window has no address bar to explain the silence — check the
+log, where each refusal is recorded (`FrameRefused`, `PermissionDenied`, `DownloadCancelled`). To open one:
+
+```csharp
+builder.Services.AddWin32BlazorWebViewAot(settings =>
+{
+    settings.AllowedFrameOrigins.Add("https://example.com");   // frames from that origin load
+    settings.AllowPermissions = true;                          // grants arrive without a prompt, so grant deliberately
+    settings.AllowDownloads = true;                            // files may land on disk
+});
+```
+
+Frames with no origin (`about:blank`, `data:`, a relative path) always pass. Defaults and their rules are in
+[API.md](API.md#browser-settings).
+
+## Mounting a second component at one selector throws `ArgumentException`
+
+Intended. The selector is the handle `RemoveRootComponentAsync(selector)` uses, so two components under one name made
+unmounting ambiguous: both mounted and only one could ever be removed. Keep one component per selector — nesting inside it
+is what Blazor expects. Comparison rules, replacing a mounted component, and the `IComponent` check are in
+[API.md](API.md#the-view).
+
+## I need a Windows message this library doesn't expose
+
+Two ways, depending on whether you own the window class:
+
+- **Watching:** subscribe to `Win32Window.MessageReceived`. The handler gets `Message`, `WParam`, `LParam` and may claim the message by setting
+  `Handled = true` with a `Result`.
+- **Answering from your own subclass:** override `protected virtual bool TryHandleMessage(uint message, WPARAM wParam, LPARAM lParam, out LRESULT result)`
+  and return `true` with the result Windows should receive.
+
+Routing is: your override first, then `MessageReceived`, then `DefWindowProcW`. That covers `WM_HOTKEY`, `WM_COPYDATA`, tray-icon messages of
+your own, `WM_DEVICECHANGE`, `WM_SETTINGCHANGE` and theme changes. Messages the browser consumes before the window sees them — typing into the
+page, mouse wheel over it — reach neither.
+
 ## `StartWebViewAsync` never completes
 
 It was awaited before `Run()`. Its continuations are COM callbacks delivered by this thread's message loop, so the pump has to be
@@ -127,23 +169,40 @@ using var window = new BlazorWebViewWindow("My App") { Width = 900, Height = 600
 
 ## Two windows open almost on top of each other
 
-With no origin given, Windows places the first window near the desktop's top-left corner and shifts every later one by about 25 DIP in both
-axes — +44 physical pixels at 175 % scale — while keeping the size identical, so two such windows overlap except for that offset. The shift
-continues from any `CW_USEDEFAULT` window already on the desktop rather than restarting per process. `Center()` moves a window to the middle of
-its monitor's work area; `Move(x, y)` and the constructor's `rect` set an exact origin.
+With no origin given, Windows places the first window near the desktop's top-left corner and shifts each later one by about
+25 DIP on both axes (+44 physical pixels at 175 % scale) with identical size, so they overlap except for that offset. The
+shift continues from any `CW_USEDEFAULT` window already on the desktop rather than restarting per process. `Center()` moves
+a window to the middle of its monitor's work area; `Move(x, y)` and the constructor's `rect` set an exact origin.
 
 ## Clicking a caption button also moves the window
 
-The mousedown that hit the button reached the drag region too. Stop propagation on the button container, and start the drag
-only from `Win32Window.BeginDrag()` in the title-bar handler.
+The mousedown that hit the button reached the drag region too. Stop propagation on the button container, and start the drag only from the
+title-bar handler — with `TryPostBeginDrag()` when that handler is a browser callback or an `[JSInvokable]` method (see the next entry),
+`BeginDrag()` when it runs directly on the window's own thread.
+
+## Dragging a page-drawn title bar freezes the window, or the page stops responding
+
+`Win32Window.BeginDrag()` enters Windows' modal move loop and does not return until you release the button. Called from a
+`WebMessageReceived` handler or an `[JSInvokable]` method, that loop runs *inside* the browser's callback: message delivery waits behind it,
+so the page goes quiet for the length of the drag. Ask for the drag instead and it starts on the next turn of the pump:
+
+```csharp
+if (!window.TryPostBeginDrag())
+{
+    window.BeginDrag();   // this thread owns the window but pumps no queue
+}
+```
+
+`BeginDragAsync(cancellationToken)` is the same thing with a task that completes when the loop ends. Double-clicking the bar still maximizes
+or restores — that detection comes from Win32 facts inside `BeginDrag`, not from DOM click events, so posting it changes nothing.
 
 ## Closing one window quits the whole app, or a hidden window keeps the message loop running
 
-`Run()` returns when the last live window of its thread is destroyed, so closing one of two windows leaves the application running.
-Two cases are easy to miss: a window counts whether it is shown or only hidden, so a splash or helper window open when the main
-one closes keeps that message loop running — set `QuitOnDestroy = false` on it. And if no close should end the loop, because you pump the
-messages yourself or decide when to stop, set `QuitOnDestroy = false` on every window and post `WM_QUIT` when you mean it
-(`DirectN.Functions.PostQuitMessage(0)`).
+`Run()` returns when the last live window of its thread is destroyed, so closing one of two windows leaves the application
+running. Two cases are easy to miss: a window counts whether it is shown or only hidden, so a splash or helper window still
+open when the main one closes keeps that loop running — set `QuitOnDestroy = false` on it. And if no close should end the
+loop, because you pump messages yourself or decide when to stop, set `QuitOnDestroy = false` on every window and post
+`WM_QUIT` when you mean it (`DirectN.Functions.PostQuitMessage(0)`).
 
 ## Closing or disposing a window does not end `Run()`
 
@@ -159,17 +218,20 @@ window away, and both end the loop the same way once the HWND is gone.
 
 ## Work posted after closing throws `Win32DispatcherException`
 
-Expected. Once shutdown starts, queued work faults instead of hanging against a window that no longer pumps — `Win32Window.Run()`
-completes this thread's queue when it returns, so anything posted after that fails immediately instead of being queued behind a finished loop.
-If you run your own message loop, call `Win32MessageQueue.Complete()` when your shutdown begins. Either way, cancel your producers
-when the window reports `IsClosing`.
+Expected. Once shutdown starts, queued work faults instead of hanging against a window that no longer pumps:
+`Win32Window.Run()` completes this thread's queue when it returns, so anything posted after that fails immediately rather
+than waiting behind a finished loop. If you run your own message loop, call `Win32MessageQueue.Complete()` when your
+shutdown begins. Either way, cancel producers when the window reports `IsClosing`.
 
 ## Where does an exception from my component or my `InvokeAsync` go?
 
-To the caller awaiting it. `Dispatcher.InvokeAsync` faults the task you were handed and nothing else happens, and a throw inside
-a component follows Blazor's own path into an `ErrorBoundary` or the renderer's logging. `UnhandledException` is only for failures
-that have no awaiter — work this package runs and drops, or a browser process that died; set `Handled = true` to keep running and
-leave it false if you want a crash reporter to see it. Throws inside your own `Win32Window.On*` overrides are a different boundary.
+To the caller awaiting it. `Dispatcher.InvokeAsync` faults the task you were handed and nothing else happens, and a throw
+inside a component follows Blazor's own path into an `ErrorBoundary` or the renderer's logging. `UnhandledException` is only
+for failures that have no awaiter — work this package runs and drops, or a browser process that died.
+
+The policy behind that event is `Win32MessageQueue.UnhandledExceptionPolicy`; its default ends the process with code
+`0x80131623` in both build shapes. Options, the `Handled = true` escape and why `FailFast` is not the default are in
+[API.md](API.md#unhandled-failures). Throws inside your own `Win32Window.On*` overrides are a different boundary.
 
 ## `DotNet.invokeMethod` throws "isn't supported"
 
@@ -189,13 +251,11 @@ resolves it in Debug, JIT, AOT and single-file alike. See [API.md](API.md#window
 
 ## How do I set a Content Security Policy?
 
-In your own `index.html`, exactly as in any other Blazor app: a `<meta http-equiv="Content-Security-Policy">` at the top of `<head>`.
-The package sends no policy of its own and requires no other setting — your page is served verbatim, so the browser enforces what you
-write. Start from `default-src 'self'; base-uri 'self'; object-src 'none'` — the line all six samples include, and all Blazor's WebView
-transport needs (no `ws:`/`wss:`, no `'unsafe-eval'`). Then expect the same things to break that break on the web: inline `<script>`
-blocks and inline handlers need their hashes or have to move to a file, inline `style="…"` attributes need
-`style-src 'self' 'unsafe-inline'`, and code given as a string is refused — including `JS.InvokeAsync("eval", …)` from C#, which appears
-harmless until it throws. Put page behavior in named functions on `window` and call those by name; add `'unsafe-eval'` only if you
-accept the exposure it removes. See
-[API.md](API.md#content-security-policy) for the verified recipe and for the two protections a meta tag cannot express.
+In your own `index.html`, as in any other Blazor app: a `<meta http-equiv="Content-Security-Policy">` at the top of
+`<head>`. The package sends no policy and needs no setting — your page is served verbatim, so the browser enforces what you
+write. Start from `default-src 'self'; base-uri 'self'; object-src 'none'`, the line all six samples include. Then expect
+what breaks on the web: inline `<script>` blocks and handlers need hashes or a file, inline `style="…"` attributes need
+`style-src 'self' 'unsafe-inline'`, and code given as a string is refused — including `JS.InvokeAsync("eval", …)` from C#.
+The verified recipe, why no `ws:` or `'unsafe-eval'` is needed, and the two protections a meta tag cannot express are in
+[API.md](API.md#content-security-policy).
 
