@@ -200,7 +200,7 @@ internal sealed class Win32Dispatcher(Win32MessageQueue queue, Action<Exception>
 		// upstream wording — if that changes, the noise reappears here rather than silently swallowing real reports.
 		if (TryExplainShutdownRace(exception, IsShuttingDown) is { } reason)
 		{
-			Logger.IgnoringShutdownRace(exception, exception.GetType().Name, reason);
+			LogShutdownRaceSuppressed(Logger, exception, reason);
 			return;
 		}
 
@@ -233,12 +233,37 @@ internal sealed class Win32Dispatcher(Win32MessageQueue queue, Action<Exception>
 			return "the browser or view it was dispatched to is already gone";
 		}
 
-		return IsRendererDisposedRace(exception)
+		return IsRendererWordingMatch(exception)
 			? "the renderer no longer has the component that threw"
 			: null;
 	}
 
-	private static bool IsRendererDisposedRace(Exception exception) =>
+	// Microsoft.AspNetCore.Components' GetRequiredComponentState throws this sentence; it alone identifies the race.
+	private const string RendererMissingComponentWording = "The renderer does not have a component with ID";
+
+	// One Warning per process about leaning on that sentence; every later suppression stays at Debug. Internal so the unit
+	// test can start from a known state — production code only ever takes it.
+	internal static int ShutdownRaceWarningPending = 1;
+
+	/// <summary>
+	/// Records a failure excused as a race with shutdown, and raises this process's single Warning about the excuse that reads
+	/// text. Without that Warning a build quietly stops excusing anything once upstream rewords itself.
+	/// </summary>
+	internal static void LogShutdownRaceSuppressed(ILogger logger, Exception exception, string reason)
+	{
+		logger.IgnoringShutdownRace(exception, exception.GetType().Name, reason);
+
+		if (IsRendererWordingMatch(exception) && Interlocked.Exchange(ref ShutdownRaceWarningPending, 0) == 1)
+		{
+			logger.ShutdownRaceWordingDependence(exception, RendererMissingComponentWording);
+		}
+	}
+
+	/// <summary>
+	/// True for the missing-component failure recognised by its wording. The disposal race is told apart by type, so it never
+	/// takes this branch.
+	/// </summary>
+	internal static bool IsRendererWordingMatch(Exception exception) =>
 		exception is ArgumentException argumentException &&
-		argumentException.Message.StartsWith("The renderer does not have a component with ID", StringComparison.Ordinal);
+		argumentException.Message.StartsWith(RendererMissingComponentWording, StringComparison.Ordinal);
 }

@@ -33,9 +33,11 @@ namespace Win32BlazorWebViewAot.LifetimeTests;
 /// file for its category.
 /// </remarks>
 /// <remarks>
-/// Usage: <c>Win32BlazorWebViewAot.LifetimeTests [delayMs] [--hold ms] [--only substring] [--verbose] [--crash-probe promote|suppress]</c>.
-/// Exit code 0 = all pass. <c>--crash-probe</c> does not run scenarios: it queues work that throws and pumps, so the exit code of this
-/// process answers whether a failure nobody claims ends it (see scenario 17).
+/// Usage: <c>Win32BlazorWebViewAot.LifetimeTests [delayMs] [--hold ms] [--only substring] [--verbose]</c>, or
+/// <c>--crash-probe mode</c>. Exit code 0 = all pass. <c>--crash-probe</c> does not run scenarios: it queues work that
+/// throws and pumps, so the exit code answers whether a failure nobody claims ends the process (see scenario 17). Modes:
+/// <c>promote</c>, <c>suppress</c>, <c>teardown-complete</c>, <c>teardown-announced</c>, <c>policy-failfast</c>,
+/// <c>policy-exitprocess</c>, <c>policy-ignore</c>, <c>process-exit-dispatch</c> (scenarios 88 and 89).
 /// The scenarios run on one STA thread and pump Win32 messages themselves (<see cref="Pump"/>), because the library's own
 /// callbacks — WebView2 completion, queued work — are delivered by that loop. Nothing here may block the thread.
 /// </remarks>
@@ -224,6 +226,10 @@ internal static partial class Program
 			("86 A large ranged request does not buffer the asset", (sp, ms) => LargeRangedRequestDoesNotBufferTheAsset(sp, ms)),
 			("87 A page cannot open a frame, grab a permission or start a download by default",
 				(sp, ms) => FramesPermissionsAndDownloadsAreRefusedByDefault(sp, ms)),
+			("88 An unclaimed failure ends the process under each policy",
+				(sp, ms) => UnclaimedFailureEndsProcessUnderEachPolicy(sp, ms)),
+			("89 A ProcessExit handler that dispatches to the UI thread does not hang shutdown",
+				(sp, ms) => ProcessExitHandlerDispatchingToUiThreadDoesNotHang(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),
