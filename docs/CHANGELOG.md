@@ -1,5 +1,76 @@
 # Changelog
 
+## v1.2.0
+
+### Breaking changes
+- **Frames, permissions and downloads are closed unless opened.** Frames from another origin, requests for camera,
+microphone, location, clipboard or notifications, and page-started downloads are refused and logged (`FrameRefused`,
+`PermissionDenied`, `DownloadCancelled`). Open them with `WebView2Settings.AllowedFrameOrigins`, `AllowPermissions = true`
+and `AllowDownloads = true`. See [API.md](API.md#browser-settings).
+- **Root components are checked when they are mounted.** Two components at one selector now throw `ArgumentException`
+instead of mounting twice, which made `RemoveRootComponentAsync(selector)` ambiguous; selectors compare trimmed and
+case-insensitively. Replacing the component already mounted at an index stays allowed, and a type that does not implement
+`IComponent` throws here too.
+
+### Added
+- **Window events.** `Closing` can cancel a close and `Closed` follows the teardown that does happen; `Activated`,
+`Resized`, `StateChanged` and `DpiChanged` report focus, size, minimize/maximize and scale changes, and `SessionEnding`
+(hook `OnSessionEnding`) covers logoff and shutdown. See [API.md](API.md#windows).
+- **A hook for messages the library does not expose.** Override `TryHandleMessage(message, wParam, lParam, out result)` to
+answer a message, or subscribe to `MessageReceived` to watch them — `WM_HOTKEY`, `WM_COPYDATA`, tray-icon callbacks, theme
+changes. Anything unclaimed goes to `DefWindowProcW`. See [API.md](API.md#overriding-a-window).
+- **Geometry in DIPs.** `MinWidthDip`, `MinHeightDip`, `MaxWidthDip`, `MaxHeightDip`, `SizeDip`, `LocationDip`,
+`ResizeDip(width, height)` and the shared rounding rule `RoundDipToPixels(dip, dpi)`. Screen pixels still back the
+constructor's `RECT`, `Width`, `Height` and `WindowRect`. See [API.md](API.md#sizing).
+- **A caption drag that can be queued.** `TryPostBeginDrag()` and `BeginDragAsync(CancellationToken)` start the native move
+loop on a later turn of the message pump, so a drag asked for from a WebView2 event handler or an `[JSInvokable]` method no
+longer blocks browser events. Double-click still maximizes or restores.
+- **Browser settings without registration order.** `AddWin32BlazorWebViewAot(Action<WebView2Settings>)` and
+`IWin32BlazorWebViewAotBuilder.ConfigureWebView2Settings(...)` configure the application-wide template after the call, so a
+registered `WebView2Settings` instance no longer has to be added first. See [API.md](API.md#browser-settings).
+- **Host objects are opt-in.** `WebView2Settings.AreHostObjectsAllowed` (default `false`) replaces an unconditional off.
+- **External launches are rate limited.** `ExternalLaunchesPerMinute` (default 10, `0` for unlimited) caps handing addresses
+to the operating system per scheme and view; a launch over the limit is dropped and logged.
+- **One unhandled-failure policy.** `Win32UnhandledExceptionBehavior` (`FailFast`, `ExitProcess`, `Ignore`) with
+`Win32MessageQueue.UnhandledExceptionPolicy`, honored in both build shapes. See [API.md](API.md#unhandled-failures).
+
+### Changed
+- **An unclaimed failure ends the process the same way everywhere.** The default `ExitProcess` policy writes the exception
+to standard error, then exits with code `0x80131623` in both build shapes; the exit runs on its own thread so a
+`ProcessExit` handler that marshals to the UI thread cannot deadlock. See [API.md](API.md#unhandled-failures).
+- **Interactive size limits survive a display-scale change.** They were stored as DIPs at the scale in force when written,
+so `MinWidth = 800` on a 200 % display read back as `400` after a move to 100 %. A limit now reads back as it was written;
+code that doubled values can drop the doubling or use the `*Dip` properties.
+- **A shutdown-race excuse that reads framework wording says so.** One of the two races excused during teardown is
+recognized only by a sentence from ASP.NET Core, so the first suppression that way raises one Warning naming the sentence
+and later ones stay at Debug; without it an upstream rewording would stop excusing real shutdown races silently.
+
+### Fixed
+- **A nested host page and its assets.** `wwwroot/admin/index.html` resolves to itself instead of a root-level `index.html`,
+and its relative assets resolve against the site root rather than one folder too high — in development and with embedded
+content. (The v1.1.1 package did not contain this fix.) See [API.md](API.md#the-view).
+- **System menu items match the window state.** A maximized window can be minimized again, and Move and Size are disabled
+while maximized, as with a native caption.
+- **`OnConstructed` runs once per window**, not on every arrival of the message behind it.
+- **A drag-and-drop registration that fails no longer prevents the page from starting.** The failure is logged and
+`AllowDrop` stays `false`; assigning `AllowDrop` by hand still reports a failure as an exception.
+- **A view abandoned by a failed constructor leaves nothing behind** — the message-queue subscription is removed and any
+installed `SynchronizationContext` restored before the exception propagates.
+- **Large ranged responses stream in bounded chunks** instead of buffering the whole requested slice, so seeking `<video>`
+or `<audio>` over a large asset no longer allocates it on the large object heap.
+- **A deferred answer keeps its request arguments alive.** The COM reference from the browser's callback is owned and
+released by this library; before, the finalizer dropped that extra reference, which could leave a response set after
+collection.
+- **Assigning `null` to `BlazorWebViewInitializingEventArgs.Settings` throws `ArgumentNullException`** at the assignment
+instead of surfacing as a `NullReferenceException` deeper inside startup.
+
+### Security
+- **Private window messages are registered ids, and a dispose request names its window.** Both used fixed slots
+(`WM_APP + 1`, `WM_APP + 2`), so any process posting to those numbers could run another application's construction or
+teardown path; they now come from `RegisterWindowMessageW`, and a posted disposal carries a per-window token required on
+arrival.
+- **Frames, permissions and downloads default closed**, and external launches are throttled — see Breaking changes above.
+
 ## v1.1.1
 
 ### Added
@@ -27,6 +98,7 @@
   - Files above 1 MB are copied off the UI thread, so input keeps flowing while a large asset loads.
   - `Range` requests return `206` with `Content-Range`, and one past the end returns `416`; `<video>` and `<audio>` can seek.
   - A nested host page resolves to itself instead of matching a root-level `index.html`.
+    *(shipped in v1.2.0 — the v1.1.1 package did not contain this fix)*
 - **Window layer:**
   - A window class name registered by another module is rejected; it was accepted before, and the window bound to that module's procedure.
   - Icons are installed before the previous handles are released — no reference to freed handles, no leak per assignment — and re-applied after a DPI change.
