@@ -15,10 +15,23 @@ namespace Win32BlazorWebViewAot.BlazorBorderless {
 		internal void Attach(Win32Window window) => _window = window;
 
 		/// <summary>
-		/// Starts the native move loop. Called from the title bar's mousedown, while the button is still down —
-		/// Windows then tracks the pointer itself until it is released (custom chrome owns the caption).
+		/// Asks for the native move loop on this thread's queue, rather than starting it here. The mousedown reaches this method
+		/// as a Blazor event carried over the browser's message channel, and the move loop is modal: run inside that handler it
+		/// would hold the handler and all later browser events until the pointer is released. Queued, the drag starts on the next
+		/// turn of the pump. A thread with no queue pumping has nothing to hold the request, so the direct call covers that case.
 		/// </summary>
-		public void BeginDrag() => _window?.BeginDrag();
+		public void BeginDrag()
+		{
+			if (_window is null)
+			{
+				return;
+			}
+
+			if (!_window.TryPostBeginDrag())
+			{
+				_window.BeginDrag();
+			}
+		}
 
 		public void Minimize() => _window?.Minimize();
 

@@ -51,8 +51,10 @@
 		<section class="card">
 			<h2>This page draws the title bar</h2>
 			<p class="note">
-				Mousedown on the bar calls <code>Win32Window.BeginDrag()</code>, so Windows runs its own move loop; the caption
-				buttons minimize, maximize and close through the injected <code>AppWindow</code>. Drag any edge to resize.
+				Mousedown on the bar calls <code>AppWindow.BeginDrag()</code>, which queues the native move loop with
+				<code>Win32Window.TryPostBeginDrag()</code>. Windows then tracks the pointer itself, after that handler
+				returns. The caption buttons minimize, maximize and close through the injected <code>AppWindow</code>. Drag any
+				edge to resize.
 			</p>
 			<pre class="readout">caption: App.razor draws it · window: BorderlessBlazorWebViewWindow</pre>
 		</section>

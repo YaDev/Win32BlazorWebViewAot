@@ -11,6 +11,7 @@ services.AddBlazorWebViewDeveloperTools();     // Debug only, normally; see the 
 | --- | --- |
 | `IWin32BlazorWebViewAotBuilder.UseSharedCoreWebView2Environment(IComObject<ICoreWebView2Environment>)` | share one environment across views |
 | `IWin32BlazorWebViewAotBuilder.UseSharedCoreWebView2Environment(Func<IServiceProvider, CancellationToken, ValueTask<IComObject<ICoreWebView2Environment>>>)` | create the environment once, on first use |
+| `IWin32BlazorWebViewAotBuilder.ConfigureWebView2Settings(Action<WebView2Settings>)` | configure the app-wide settings template without worrying about registration order — see [Browser settings](#browser-settings) |
 | `BlazorWebViewDeveloperTools.Enabled` | controls DevTools and the browser accelerator keys. Defaults to `false` |
 
 ## Windows
@@ -19,8 +20,9 @@ services.AddBlazorWebViewDeveloperTools();     // Debug only, normally; see the 
 | --- | --- |
 | `BlazorWebViewWindow` | native caption, client area hosts a Blazor app — the usual choice |
 | `BorderlessBlazorWebViewWindow` | no frame drawn; the page occupies every edge |
+| `Win32Window` | no page — the native window on its own, and the base class of both types above |
 
-`Win32Window` is the base class and provides the members below:
+Both view-hosting types derive from `Win32Window`, which is public and can be used directly. It provides every member below:
 
 | Member | Notes |
 | --- | --- |
@@ -29,19 +31,41 @@ services.AddBlazorWebViewDeveloperTools();     // Debug only, normally; see the 
 | `Close()` | posts `WM_CLOSE`; shutdown runs in order |
 | `Dispose()` | releases the window without waiting for a close. Safe from **any** thread and never throws: called on another thread it posts the teardown request to the thread that owns the window, so `IsDisposed` becomes true when that thread next pumps (a thread that stops pumping leaves its window alive until the process exits). Destroying the HWND is what ends the loop, so disposing the last live window of a thread returns from `Run()` — see [FAQ](FAQ.md#closing-or-disposing-a-window-does-not-end-run) |
 | `BeginDrag()` | starts the native move loop; called while a mouse button is down. A second press within the double-click time is reported as a native double-click, so the window maximizes or restores instead; a page-drawn title bar requires no `dblclick` handler because the move loop consumes the DOM click pair |
+| `TryPostBeginDrag()` `BeginDragAsync(CancellationToken)` | ask for the same move loop on a later turn of the message pump instead of inside the caller. Needed when the request comes from a WebView2 event handler or an `[JSInvokable]` method: the loop is modal, so running it there holds that callback and every browser event behind it until the pointer is released. `TryPostBeginDrag()` returns `false` when this thread has no queue pumping — call `BeginDrag()` directly in that case. `BeginDragAsync` completes once the loop has ended |
 | `ShowSystemMenu(POINT)` | opens the Alt+Space menu at a screen point |
 | `Title` `Icon` `Handle` `Dpi` `ClientRect` `WindowRect` | rects and DPI are screen pixels; `Icon` is UI thread like `Title`, assignable before or after `Show()`, and each change updates the title bar, taskbar and Alt+Tab together. `null` restores the executable-icon fallback. `WindowRect` is also writable — see [Sizing](#sizing) |
 | `Width` `Height` | whole window in screen pixels, read from Windows on each access. An assignment keeps the top-left corner fixed, so the right and bottom edges move; a maximized window is restored first. The client area changes with the window, which is the surface the page occupies. Left unassigned at creation, `CW_USEDEFAULT` goes to `CreateWindowExW` for width and height and Windows chooses the size — see [Construction](#construction) ([FAQ](FAQ.md#a-new-window-covers-most-of-the-screen)) |
 | `MinWidth` `MinHeight` `MaxWidth` `MaxHeight` | interactive limits per axis, in screen pixels. With `null` — the default — Windows applies its own limit for that axis: the built-in minimum is 200 × 120 screen-independent pixels scaled by the display, and there is no maximum. A minimum larger than the maximum is passed through as given |
 | `SetMinimumSize(w, h)` `SetMaximumSize(w, h)` | both axes in one call; equivalent to assigning the two properties, where `0` means "no limit on that axis" |
 | `Resize(w, h)` `Move(x, y)` | size or origin in one call, same unit as above. Neither activates the window nor changes its order among windows. With no origin at creation, `CW_USEDEFAULT` places the first window near the desktop's top-left corner and cascades each later one by about 25 DIP with the size unchanged ([FAQ](FAQ.md#two-windows-open-almost-on-top-of-each-other)) |
+| `SizeDip` `LocationDip` `MinWidthDip` `MinHeightDip` `MaxWidthDip` `MaxHeightDip` `ResizeDip(w, h)` | the same geometry in **DIPs** — device-independent pixels, the unit that survives a display-scale change. `SizeDip` and `LocationDip` are `(double, double)` tuples; the four limit properties are nullable like their pixel twins. See [Sizing](#sizing) |
 | `Center()` `Center(owner)` | places the window at the center of the work area of the monitor it is on, or of another window, moved back until it fits inside that work area. Size, activation and order are unchanged; the return value is `false` only when no monitor can be read |
 | `CornerPreference` | `Default`, `DoNotRound`, `Round` (default), `RoundSmall`; assignable at any time — in an object initializer or while the window is visible — and each assignment is passed to DWM (a maximized window is never rounded) |
 | `ResizeBorderDip` | input band on a borderless window, default 8 DIP |
 | `QuitOnDestroy` | default `true`, and it takes effect only when this is the **last live window** on its thread: closing one of two windows leaves the application running, closing the second returns from `Run()`. A window counts whether shown or hidden, so a splash or helper window left open after the main one closes keeps that loop running unless `QuitOnDestroy` is set to `false` |
 | `static bool ManagesProcessDpiAwareness` | default `true`: the first window calls `SetProcessDpiAwarenessContext` for Per-Monitor v2 awareness, **for the whole process**. Setting it `false` before any window exists leaves awareness to the application — a manifest `dpiAwareness` entry, or an explicit call at startup. The value is fixed by the first call in the process and every later call returns failure; that failure is ignored here, so nothing can undo the setting afterwards |
 | `IsVisible` `IsMaximized` `IsClosing` `IsDisposed` | state; `IsMaximized` is read from Windows on each access, never cached |
+| `Closing` `Closed` | `Closing` carries `CancelEventArgs`: setting `Cancel = true` refuses this close and the window stays closable afterwards. `Closed` follows a teardown that happened |
+| `Activated` `Resized` `StateChanged` `DpiChanged` | focus (`IsActive`), client size after a resize or scale change, minimize/maximize/restore, and a DPI change with the bounds Windows suggests. Raised from message dispatch on the window's own thread |
+| `SessionEnding` | logoff or shutdown. Windows is answered first so the session can end, then this event fires and the normal teardown runs — async cleanup still completes. `OnSessionEnding()` is the subclass hook |
+| `MessageReceived` | every message this window handles that no override claimed first; see [Overriding a window](#overriding-a-window) |
 | `static event UnhandledMessageException` | reports exceptions thrown inside the window procedure |
+
+A plain `Win32Window` is a splash or helper window, or the base for a subclass that draws its own chrome. It pumps messages
+like any other window; `QuitOnDestroy = false` keeps it from ending the thread's loop when closed:
+
+```csharp
+using var splash = new Win32Window("Loading")
+{
+    Width = 360,
+    Height = 120,
+    QuitOnDestroy = false,
+};
+splash.Show();
+```
+
+A page can still be attached to one by hand with `new BlazorWebView(window)`. That path never starts automatically, so
+`StartWebViewAsync()` is required — see [`AutoStartWebView`](#the-view).
 
 ### Construction
 
@@ -67,7 +91,8 @@ reports in its own tools. No conversion is applied anywhere: `Width = 1000` read
 
 - **A scale change preserves visual size, not pixel count.** Windows rescales a window on `WM_DPICHANGED`, so pixel values grow: a 1000 px
   window at 100 % measures about 1500 px after a move to a 150 % display. That is Windows' behavior and this library does not change it.
-- **A size written for WPF is in logical pixels.** The conversion is one multiplication inside the application — `Width = 800` in WPF is
+- **A size written for WPF is in logical pixels.** Either multiply inside the application — `Width = 800` in WPF is 1200 screen pixels at 150 % — or use the DIP members below, which do that conversion with one shared rounding rule (`RoundDipToPixels(dip, dpi)`).
+- **Interactive limits read back as written.** `MinWidth = 800` stays `800` after the window moves to a display at another scale. Before that round-trip was fixed, limits were stored in DIPs at the scale in force when written, so the same value read back halved or doubled; code that compensated for the drift should drop the compensation.
   1200 screen pixels at 150 %.
 - **Limits apply to sizing at the border, not to sizes set in code.** `SetWindowPos` clamps to the tracking sizes it reads during that call, so
   for one such call the limits are suspended: a size below `MinWidth` or above `MaxWidth`, set through `Width`, `Height`, `Resize` or
@@ -139,10 +164,19 @@ sealed class EditorWindow : Win32Window
 }
 ```
 
-`OnConstructed` is raised from a message posted at the end of the base constructor, and only that thread's own loop can retrieve a
-posted message, which keeps it on the owning thread. It runs once per window, on the UI thread, and not at all if the thread never pumps or
-the window is destroyed before its first pump. Because it runs inside message dispatch, an exception that escapes it reaches the same
-failure boundary as one thrown by any other handler — so catching and logging inside it is worthwhile.
+`OnConstructed` is raised from a message posted at the end of the base constructor, and only that thread's own loop
+retrieves a posted message — which keeps it on the owning thread. It runs once per window, and not at all if the thread
+never pumps or the window dies before its first pump. An exception escaping it reaches the same failure boundary as any
+other handler's, so catching and logging inside is worthwhile.
+
+**Two more overrides cover messages that have no dedicated hook.** `TryHandleMessage(message, wParam, lParam, out result)` answers one
+directly; returning `true` supplies the result Windows receives and stops further routing. `OnSessionEnding()` runs when Windows starts to
+end the session.
+
+Routing is fixed: a `TryHandleMessage` override may claim the message with its own result; otherwise `MessageReceived`
+fires, where `Handled = true` plus `Result` claims it; anything left goes to `DefWindowProcW`. Messages the browser consumes
+first — text input, mouse wheel over the page — reach neither. That covers `WM_HOTKEY`, `WM_COPYDATA`, tray-icon callbacks,
+`WM_DEVICECHANGE`, `WM_SETTINGCHANGE` and theme changes without a subclass per message.
 
 ## Window icons
 
@@ -177,12 +211,12 @@ one of these.
 
 | Member | Notes |
 | --- | --- |
-| `Services` `HostPage` `StartPath` | the host page path is relative to the project, e.g. `wwwroot/index.html` |
-| `RootComponents.Add<TComponent>(selector, parameters?)` | mounts at a CSS selector; components can be added before or after startup, and changes apply without reloading the page |
+| `Services` `HostPage` `StartPath` | the host page path is relative to the project, e.g. `wwwroot/index.html`. A page below the content root — `wwwroot/admin/index.html` — is served as itself and takes its relative assets from that root, in development and when content is embedded |
+| `RootComponents.Add<TComponent>(selector, parameters?)` | mounts at a CSS selector; components can be added before or after startup, and changes apply without reloading the page. One selector may hold one component: adding a second throws `ArgumentException`, and the type must implement `IComponent`. Comparison is trimmed and case-insensitive (`"#app"`, `"#App "` are one element); replacing the component already at an index stays allowed |
 | `StartWebViewAsync(CancellationToken)` | creates the browser, mounts the root components, and issues the first navigation. A direct call is rarely needed: showing a window and calling `Run()` performs both steps. Calling it directly selects the moment — after a splash screen or a sign-in — and must not be awaited before pumping, since its callbacks arrive through that pump. A call while startup is in flight returns the same task; a canceled or faulted attempt releases its resources, so another call starts again |
 | `Dispatcher` | Blazor's dispatcher over the window's message queue. A failure faults the awaiting task instead of being reported as unhandled |
 | `Window` `Controller` `WebView` `CompositionController` | direct access to the underlying objects; the last three are null until startup completes |
-| `AllowDrop` | default `true` |
+| `AllowDrop` | default `true`. The registration done during construction is best effort: if it fails, a Warning is logged (`Drag & drop is unavailable on this window; the page still works.`) and the value stays `false` — the page starts either way. An `AllowDrop` assignment made by hand still reports a failure as an exception |
 | `IsVisible` | shows or hides the page; the browser renders only while this is `true` and the window is neither minimized nor hidden, so a resize does not change it |
 | `EmbeddedContentAssembly` `EmbeddedContentBaseFolder` | for content that lives in another assembly, e.g. a Razor class library |
 | `CreateFileProvider(contentRootDir)` | overridden to serve content from a different provider entirely |
@@ -207,20 +241,33 @@ Events: `UrlLoading`, `BlazorWebViewInitializing`, `BlazorWebViewInitialized`, `
 | `BlazorWebViewUnhandledExceptionEventArgs` | `Exception`, `Handled`. Raised only for failures with no awaiting caller — dropped work, a posted `async void` continuation, a browser process that has exited. Work dispatched by application code faults its own task instead |
 | `BrowserProcessFailedEventArgs` | the WebView2 failure kind, exit code, and `IsTerminal` |
 | `Win32UnhandledExceptionEventArgs` | `Exception`, `Handled`, from the window-procedure boundary |
+| `Win32MessageEventArgs` | `Message`, `WParam`, `LParam`, and settable `Handled` / `Result`. Raised for messages no override claimed |
+| `WindowActivatedEventArgs` | `IsActive` |
+| `WindowSizeChangedEventArgs` | `IsMinimized`, `IsMaximized`, `ClientWidth`, `ClientHeight` |
+| `WindowStateChangedEventArgs` | `IsMaximized`, `IsMinimized` |
+| `WindowDpiChangedEventArgs` | `Dpi` and `SuggestedBounds` — the rectangle Windows proposes for the new scale, in screen pixels |
 
-The default policy behind that event allows only the application's own origin inside the browser: http(s) on the app host, plus
-relative URLs, which resolve against the app page. Every other scheme — `file:`, `data:`, a registered protocol handler — is
-canceled, because serving it through this origin would give that content the application's privileges. A scheme can be allowed again
-by setting `UrlLoadingStrategy` to `OpenInWebView` inside the handler.
+The default policy behind that event allows only the application's own origin inside the browser: http(s) on the app host,
+plus relative URLs. Every other scheme — `file:`, `data:`, a registered protocol handler — is canceled, because serving it
+through this origin would hand that content the application's privileges. Set `UrlLoadingStrategy` to `OpenInWebView` in the
+handler to allow one again.
 
 External launches (the `OpenExternally` outcome) shell-execute only the schemes listed in `WebView2Settings.ExternalLaunchSchemes`
 (default `http`, `https`, `mailto`). Anything else is not launched, and a warning is logged.
 
 ## Browser settings
 
-The registered values are read once per view. `AddWin32BlazorWebViewAot` supplies a default instance, so a registration made
-*before* that call takes precedence: the builder adds only what is missing (`TryAddSingleton`) and leaves the earlier registration in
-place:
+The registered values are read once per view. Either callback configures them, and neither depends on registration order:
+
+```csharp
+builder.Services.AddWin32BlazorWebViewAot(settings => settings.IsZoomControlEnabled = true);
+// or, on the builder returned by that call:
+builder.Services.AddWin32BlazorWebViewAot().ConfigureWebView2Settings(settings => settings.AllowDownloads = true);
+```
+
+A hand-made `AddSingleton(new WebView2Settings { … })` before the call still works — the builder adds only what is missing
+(`TryAddSingleton`) and leaves that registration in place. Callbacks run per view on that view's own copy, after the template and the
+developer-tools decision and before the application's `BlazorWebViewInitializing`, so one window's choice never reaches another:
 
 ```csharp
 builder.Services.AddSingleton(new WebView2Settings { AreDefaultScriptDialogsEnabled = false });
@@ -258,10 +305,14 @@ Everything is applied to the browser *before* `BlazorWebViewInitialized` fires, 
 | `IsPinchZoomEnabled` | `false` | An unintended pinch reflows the entire page layout, which a desktop UI does not expect |
 | `AreDefaultScriptDialogsEnabled` | `true` | The one setting left enabled: `alert`, `confirm` and `prompt` are often the only way a script or library reports a problem, so disabling them drops those messages silently. An application that draws its own dialogs sets this to `false` |
 | `ExternalLaunchSchemes` | `http`, `https`, `mailto` | The only schemes passed to the operating system when a navigation or new-window request goes outside the application. Anything else — `file:`, `search-ms:`, any registered protocol handler — is not launched, and a warning is logged |
+| `AllowedFrameOrigins` | empty | http(s) origins whose frames may load inside the page. The application's own origin always passes, as does a frame with no origin (`about:blank`, `data:`, a relative path); every other origin is cancelled and logged. Add an entry only for content that has to be embedded |
+| `AllowPermissions` | `false` | whether a request for camera, microphone, location, clipboard or notifications is granted. There is no browser bubble in an application window, so a grant happens silently — which is why the default denies. Requests and grants are logged |
+| `AllowDownloads` | `false` | whether a download started by the page proceeds; otherwise it is cancelled and logged. Files landing on disk unasked is not what an application window expects |
+| `ExternalLaunchesPerMinute` | `10` (`0` = unlimited) | rate limit on handing an address to the operating system, counted per scheme and per view. A launch over the limit is dropped and logged, so a page that loops cannot keep opening things |
 
-Host objects stay unavailable (`AreHostObjectsAllowed = false`): they are a bridge into application code, so they remain off unless one
-is registered explicitly. A switch the installed runtime does not support is skipped instead of raising an error, so an application running
-on an older runtime keeps that runtime's behavior.
+`AreHostObjectsAllowed` defaults to `false`: host objects are a bridge into application code, so they stay off until one is registered and
+the switch is opened. A switch the installed runtime does not support is skipped instead of raising an error, so an application running on an
+older runtime keeps that runtime's behavior.
 
 ### Content Security Policy
 
@@ -278,10 +329,10 @@ else to enable:
 </head>
 ```
 
-Three directives make up the whole policy: `default-src` is the fallback for scripts, styles, images and fonts alike; `base-uri` prevents
-an injected `<base>` tag from redirecting relative URLs; `object-src 'none'` excludes `<object>` and `<embed>`. All six samples include
-exactly this line in their `index.html`. The tag belongs after `charset` and
-`viewport` and before the stylesheet link, so it governs every `<link>` and `<script>` below it.
+Three directives make up the policy: `default-src` covers scripts, styles, images and fonts; `base-uri` stops an injected
+`<base>` tag from redirecting relative URLs; `object-src 'none'` excludes `<object>` and `<embed>`. All six samples carry
+exactly this line in `index.html`, after `charset` and `viewport` and before the stylesheet link, so it governs every
+`<link>` and `<script>` below it.
 
 The requirements of a WebView application differ from the browser-app recipes in the ASP.NET Core docs:
 
@@ -298,12 +349,10 @@ The requirements of a WebView application differ from the browser-app recipes in
   meant to block.
 - **Each directive corresponds to content that is actually loaded.** `img-src 'self' data:` covers images embedded as data URIs;
   `connect-src 'self'` covers application code that calls `fetch`. Every additional directive widens what the page may load, so one is added only where content genuinely requires it.
-- **Code passed as a string is blocked on both sides.** Inline handlers and `eval`/`new Function` fail the way they do
-  on the web; `'unsafe-eval'` restores them where genuinely required. In a Blazor app, `JS.InvokeAsync<string>("eval", "…")` evaluates
-  a string in the page: it fails with an *Evaluating a string as
-  JavaScript violates the following Content Security Policy directive* console error, surfaces as an unhandled exception in the
-  component, and raises Blazor's error UI. The equivalent is a named function on `window`, called by name, as the samples
-  do in `wwwroot/js/bridge.js` (`win32aotblazorSetTitle`, `win32aotblazorReadViewport`).
+-
+**Code passed as a string is blocked on both sides.*violates
+the following Content Security Policy directive* console error, then surfaces as an unhandled exception and raises Blazor's
+error UI. The equivalent is a named function on * Inline handlers and `eval`/`new Function` fail as they do on the web; `'unsafe-eval'` restores them where genuinely required. In a Blazor app, `JS.InvokeAsync<string>("eval", "…")` fails with a *, called by name — what the samples do in `window`.
 
 Two protections are unavailable to a `<meta>` tag and to application code alike, because every byte served from this origin comes out of
 the package's resource handler and there is no response hook:
@@ -311,12 +360,34 @@ the package's resource handler and there is no response hook:
 - `frame-ancestors`, which has no effect in a meta-tag policy; it is read only as a response header.
 - Headers on non-page assets: `X-Content-Type-Options`, `Cross-Origin-Resource-Policy`, `Cache-Control` on an image, font or JSON file.
 
-The exposure this leaves is narrow but real: the navigation policy classifies a URL as internal or external by **host**, not origin, so
-a page on the same host at another port or scheme counts as internal and can load inside the WebView — and could then embed this origin
-in an iframe. Messages from such a document are rejected outright — interop tracking cannot be cleared or forged from there — but the
-page itself runs with the full privileges of the origin, because it *is* that origin. Closing that gap requires comparing origins rather
-than hosts, and header-only protections require a response hook this package does not expose; until one exists, content that did not
-originate with the application should be served from somewhere else.
+The navigation policy classifies a URL by
+**host*is*
+that origin. Closing the gap needs an origin comparison; header-only protections need a response hook this package does not
+expose. Until one exists, serve content that did not originate with the application somewhere else.
+
+## Unhandled failures
+
+A failure with no awaiting caller — dropped work, a posted `async void` continuation that faulted, a browser process that exited — reaches
+`UnhandledException`. What happens next is one setting, the same in a just-in-time build and a Native AOT build:
+
+```csharp
+Win32MessageQueue.UnhandledExceptionPolicy = Win32UnhandledExceptionBehavior.Ignore;   // default: ExitProcess
+```
+
+| Value | Measured behavior |
+| --- | --- |
+| `ExitProcess` (default) | The exception is written to standard error, then the process ends with exit code `0x80131623`. Same code in both build shapes |
+| `FailFast` | Just in time: the runtime reports the escaped exception and the process dies with `0xE0434352`. Native AOT: after the report, a kernel hard error is raised — **Windows shows its own "System Error" dialog**, which cannot be suppressed from inside the process (`SetErrorMode` with `SEM_FAILCRITICALERRORS` and `SEM_NOGPFAULTERRORBOX`, and both `WerSetFlags` modes were tried against a published build), then the process finishes with exit code `0`. That dialog is why this is not the default |
+| `Ignore` | The failure is reported and the application keeps running, in both shapes |
+
+`Handled = true` keeps the process running for that failure alone; the policy decides every unclaimed one. Ending never runs
+on the reporting thread: `AppDomain.ProcessExit` handlers run synchronously on whichever thread calls `Environment.Exit`, so
+a handler that marshals to the UI thread would wait on a pump standing inside its own exit call. A dedicated thread ends the
+process after a short grace.
+
+A shutdown race is logged at Debug instead of raised: the browser or view it was dispatched to is gone, or the renderer no
+longer holds the component that threw. The second case is recognized only by a sentence from ASP.NET Core, so the first
+excuse of that kind raises one Warning naming the wording this build depends on.
 
 ## MSBuild properties
 
@@ -338,7 +409,7 @@ Content naming changed in 1.1.0: resource names are the site path (`wwwroot/css/
 (`wwwroot.css.app.css`), and only that name maps a request to bytes. Rebuilding is enough for an application whose content this
 package embeds; content embedded by hand requires an explicit `<LogicalName>`, and 1.0.0's dotted names no longer resolve.
 
-Everything above is a default applied only where the property was left empty, and so are the three the package sets on the consuming
-project: `TrimMode=partial`, `JsonSerializerIsReflectionEnabledByDefault=true`, plus `StaticWebAssetBasePath=/` and
-`StaticWebAssetProjectMode=Root`. Those two have to be set by hand when one window hosts several Blazor apps, or when content shares a
-site with something else at the root.
+Everything above is a default applied only where the property was left empty, and so are the ones set on the consuming
+project: `TrimMode=partial`, `JsonSerializerIsReflectionEnabledByDefault=true`, `StaticWebAssetBasePath=/`,
+`StaticWebAssetProjectMode=Root`. The last two need setting by hand when one window hosts several Blazor apps, or when
+content shares a site root.
