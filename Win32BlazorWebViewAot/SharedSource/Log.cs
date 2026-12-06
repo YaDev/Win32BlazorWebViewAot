@@ -107,4 +107,25 @@ internal static partial class Log
 	[LoggerMessage(31, LogLevel.Warning, "Drag & drop is unavailable on this window; the page still works.",
 		EventName = nameof(DropRegistrationSkipped))]
 	public static partial void DropRegistrationSkipped(this ILogger logger, Exception exception);
+
+	// The browser hardening refusals: each is a page asking for something an app window has no UI to show,
+	// so the log line is the only trace of it. Warning level, in line with the other refusals.
+	[LoggerMessage(32, LogLevel.Warning, "Refused to launch '{uri}' externally: {limit} per minute is used up.",
+		EventName = nameof(ExternalLaunchThrottled))]
+	public static partial void ExternalLaunchThrottled(this ILogger logger, Uri uri, int limit);
+
+	[LoggerMessage(33, LogLevel.Warning, "Refused to load the frame '{uri}': its origin is not allow-listed.",
+		EventName = nameof(FrameRefused))]
+	public static partial void FrameRefused(this ILogger logger, string? uri);
+
+	[LoggerMessage(34, LogLevel.Warning, "Denied the request from '{uri}' for {permission}.",
+		EventName = nameof(PermissionDenied))]
+	public static partial void PermissionDenied(this ILogger logger, string? uri, string permission);
+
+	[LoggerMessage(35, LogLevel.Information, "Granted the request from '{uri}' for {permission}, without asking.",
+		EventName = nameof(PermissionGranted))]
+	public static partial void PermissionGranted(this ILogger logger, string? uri, string permission);
+
+	[LoggerMessage(36, LogLevel.Warning, "Cancelled the download started by '{uri}'.", EventName = nameof(DownloadCancelled))]
+	public static partial void DownloadCancelled(this ILogger logger, string? uri);
 }

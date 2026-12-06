@@ -7,6 +7,9 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using LifetimeTests.Components;
 using Win32BlazorWebViewAot;
+
+// The friendly wrappers over WebView2's event arguments (Cancel, State, Uri) are extension members of this namespace.
+using WebView2.Utilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Functions = DirectN.Functions;
@@ -721,6 +724,188 @@ internal static partial class Program
 				$"A window wrote the shared settings instance (password autosave {template.IsPasswordAutosaveEnabled}, " +
 				$"zoom control {template.IsZoomControlEnabled}). Views must copy it, not edit it.");
 		}
+	}
+
+	/// <summary>
+	/// A page can ask for three things a browser answers with its own user interface: load somebody
+	/// else's site in a frame, take a device or a location, save a file. An application window has none of
+	/// that chrome — no address bar to show whose page a frame is, no bubble to ask about a camera, no
+	/// shelf to say a download arrived — so all three are refused unless the view's own settings open them.
+	/// Both directions are driven on a live browser, and what is asserted is the decision the browser saw:
+	/// the harness registers a listener of its own after the library's and reads the arguments as they
+	/// stand once the library has answered.
+	/// </summary>
+	private static void FramesPermissionsAndDownloadsAreRefusedByDefault(IServiceProvider services, int delay)
+	{
+		// A hostname this app does not own, mapped by Configure when the scenario asks for it.
+		var frameUri = ForeignPageOrigin + "/win32aotblazor-frame-probe.html";
+
+		// An application that configures nothing: every one of the three is refused.
+		var refusals = AskForFramePermissionAndDownload(services, delay, frameUri, openThem: false);
+		s_notes.Add($"default view: {refusals}");
+		if (refusals != "frame=blocked, permission=denied, download=cancelled")
+		{
+			throw new InvalidOperationException(
+				$"An unconfigured view let the page have something it should not. Expected frame=blocked, permission=denied, " +
+				$"download=cancelled, found {refusals}.");
+		}
+
+		// Then the same three opened for one window, which is what makes them settings rather than policy.
+		var allowances = AskForFramePermissionAndDownload(services, delay, frameUri, openThem: true);
+		s_notes.Add($"opened view: {allowances}");
+		if (allowances != "frame=allowed, permission=granted, download=allowed")
+		{
+			throw new InvalidOperationException(
+				$"A view that opened these three did not get them. Expected frame=allowed, permission=granted, download=allowed, " +
+				$"found {allowances}.");
+		}
+
+		// The instance registered in DI is a template: opening the three for one window must not open them for every later one.
+		var template = services.GetRequiredService<WebView2Settings>();
+		if (template.AllowedFrameOrigins.Count != 0 || template.AllowPermissions || template.AllowDownloads)
+		{
+			throw new InvalidOperationException(
+				$"A window wrote the shared settings instance ({template.AllowedFrameOrigins.Count} allowed frame origins, " +
+				$"permissions {template.AllowPermissions}, downloads {template.AllowDownloads}). Views must copy it, not edit it.");
+		}
+	}
+
+	/// <summary>
+	/// Opens a window, asks its page for a foreign frame, a permission and a download, and reports how
+	/// the browser was left holding each one. With <paramref name="openThem"/> the view's own settings
+	/// open all three before its first navigation.
+	/// </summary>
+	private static string AskForFramePermissionAndDownload(
+		IServiceProvider services,
+		int delay,
+		string frameUri,
+		bool openThem)
+	{
+		var viewsSeen = s_hardening.Count;
+
+		// A browser profile of this attempt's own. Chromium remembers what an origin was denied and stops
+		// asking the host about it, so a scenario that denies permissions on the harness's shared folder
+		// would never see a request again after its first pass — and an application that grants them wants
+		// the same answer whether or not somebody refused this page yesterday.
+		var profile = Path.Combine(Path.GetTempPath(), "win32aotblazor-s87", Guid.NewGuid().ToString("N"));
+		var window = OpenWindow(services, delay, foreignPageHost: true, initializing: e =>
+		{
+			e.UserDataFolder = profile;
+
+			if (openThem)
+			{
+				e.Settings.AllowedFrameOrigins.Add(ForeignPageOrigin);
+				e.Settings.AllowPermissions = true;
+				e.Settings.AllowDownloads = true;
+			}
+		});
+
+		// The browser of THIS view: the queue of settings reports only grows, so a count above the one
+		// taken before the open means the newest webview is the window just opened.
+		WaitFor(() => s_hardening.Count > viewsSeen && s_lastWebView is not null, FromDelay(delay, 60), "this view's browser");
+		var probe = new RequestProbe(s_lastWebView!);
+
+		try
+		{
+			// The permission APIs exist only in a secure context. Asked from an insecure page no request is
+			// ever raised, so this check is what keeps a green run from meaning "nothing was asked" instead
+			// of "it was asked and refused".
+			if (Evaluate(probe.WebView, "window.isSecureContext === true", 20) != "true")
+			{
+				throw new InvalidOperationException("The app's own page is not a secure context, so it cannot request any permission.");
+			}
+
+			// A frame the application never opened. It is hidden because a refused frame renders an error page inside the window.
+			Evaluate(probe.WebView, "(() => { const f = document.createElement('iframe');"
+				+ $" f.src = '{frameUri}'; f.style.display = 'none'; document.body.appendChild(f); return 'added'; }})()", 20);
+
+			// Location and notifications rather than camera or microphone: a granted device would start
+			// capturing on the machine this test run belongs to, which no probe is entitled to do.
+			Evaluate(probe.WebView, "(() => { try { navigator.geolocation.getCurrentPosition(() => {}, () => {}); } catch (e) {}"
+				+ " try { if (window.Notification) { Notification.requestPermission(() => {}); } }"
+				+ " catch (e) {} return 'asked'; })()", 20);
+
+			// A file the page saves through a blob URL, so nothing has to be served for it and no path on disk is involved.
+			Evaluate(probe.WebView, "(() => { const url = URL.createObjectURL(new Blob(['probe'], { type: 'text/plain' }));"
+				+ " const a = document.createElement('a'); a.href = url; a.download = 'win32aotblazor-probe.txt';"
+				+ " document.body.appendChild(a); a.click(); return 'clicked'; })()", 20);
+
+			WaitFor(() => probe.Frames.Count > 0, TimeSpan.FromSeconds(45), "the frame request to be answered");
+			WaitFor(() => probe.Permissions.Count > 0, TimeSpan.FromSeconds(45), "a permission request to be answered");
+			WaitFor(() => probe.Downloads.Count > 0, TimeSpan.FromSeconds(45), "the download to be answered");
+
+			// Every request of that kind the view saw has to carry the same answer: a page asking twice
+			// must not find the second one open.
+			return $"frame={Distinct(probe.Frames)}, permission={Distinct(probe.Permissions)}, download={Distinct(probe.Downloads)}";
+		}
+		finally
+		{
+			// Unsubscribed while the browser is still alive: removing a handler from a closed one throws.
+			probe.Dispose();
+			window.Close();
+			WaitFor(() => window.IsDisposed, TimeSpan.FromSeconds(30), "the window to close");
+
+			// The profile is scratch. The browser process lets go of it a moment after the view closes, so this is best effort.
+			try
+			{
+				Directory.Delete(profile, recursive: true);
+			}
+			catch (IOException)
+			{
+			}
+			catch (UnauthorizedAccessException)
+			{
+			}
+		}
+	}
+
+	/// <summary>The one answer a list holds, or the answers it holds — several is itself a finding.</summary>
+	private static string Distinct(List<string> answers) =>
+		answers.Distinct().Count() == 1 ? answers[0] : string.Join("+", answers);
+
+	/// <summary>
+	/// A second listener on the same browser, registered after the library's so that each request is read
+	/// as the library left it. That is the decision the browser acts on; a log line would only say what
+	/// was intended.
+	/// </summary>
+	private sealed class RequestProbe : IDisposable
+	{
+		private readonly WebView2.Utilities.CoreWebView2Events _events;
+
+		internal RequestProbe(DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> webView)
+		{
+			WebView = webView;
+			_events = new WebView2.Utilities.CoreWebView2Events(webView);
+
+			_events.FrameNavigationStarting += (_, e) => Frames.Add(e.Cancel ? "blocked" : "allowed");
+			_events.PermissionRequested += (_, e) => Permissions.Add(e.State switch
+			{
+				WebView2.COREWEBVIEW2_PERMISSION_STATE.COREWEBVIEW2_PERMISSION_STATE_DENY => "denied",
+				WebView2.COREWEBVIEW2_PERMISSION_STATE.COREWEBVIEW2_PERMISSION_STATE_ALLOW => "granted",
+				_ => e.State.ToString(),
+			});
+			_events.DownloadStarting += (_, e) =>
+			{
+				Downloads.Add(e.Cancel ? "cancelled" : "allowed");
+
+				// A download the library let through is cancelled here: a probe must not leave a file in whoever's Downloads folder
+				// WebView2 defaults to, and the decision under test has already been recorded above.
+				if (!e.Cancel)
+				{
+					e.Cancel = true;
+				}
+			};
+		}
+
+		internal DirectN.Extensions.Com.IComObject<WebView2.ICoreWebView2> WebView { get; }
+
+		internal List<string> Frames { get; } = [];
+
+		internal List<string> Permissions { get; } = [];
+
+		internal List<string> Downloads { get; } = [];
+
+		public void Dispose() => _events.Dispose();
 	}
 
 	/// <summary>

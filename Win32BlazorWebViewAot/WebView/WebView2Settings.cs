@@ -95,8 +95,44 @@ public sealed class WebView2Settings
 	public bool AreHostObjectsAllowed { get; set; }
 
 	/// <summary>
-	/// Returns a separate instance carrying the same values, including its own copy of
-	/// <see cref="ExternalLaunchSchemes"/>.
+	/// Origins an inline frame may load, written as scheme and host without a path (for example <c>https://example.com</c>).
+	/// Empty by default, which lets this app's own frames through and refuses every other site: a frame
+	/// inside an app window has no address bar, so nothing tells the user whose page they are looking at
+	/// or letting them leave it.
+	/// </summary>
+	/// <remarks>
+	/// Only frames that name an http or https origin are checked. An <c>about:blank</c> or <c>data:</c>
+	/// frame is created by the application's own script and reaches nothing this list could protect, so
+	/// refusing it would break content for nothing.
+	/// </remarks>
+	public IList<string> AllowedFrameOrigins { get; } = [];
+
+	/// <summary>
+	/// Whether a page may be given camera, microphone, location, clipboard and the like. Off: requests
+	/// are denied without asking, because WebView2's own prompt is browser chrome that has no place in an
+	/// application window — and an app that shows no prompt must not silently grant access either. On
+	/// grants each request as it arrives, so this is the switch that hands a device to whatever page the
+	/// view loads.
+	/// </summary>
+	public bool AllowPermissions { get; set; }
+
+	/// <summary>
+	/// Whether a page may start a download. Off: with no shelf an accepted file would arrive somewhere
+	/// the user never chose and without any indication that it had, which is how a desktop app picks up
+	/// someone else's executable.
+	/// </summary>
+	public bool AllowDownloads { get; set; }
+
+	/// <summary>
+	/// How many times a minute one view may hand a URI to the operating system, counted per scheme. Ten by default; zero means
+	/// unlimited. A page that navigates in a loop can otherwise start an external handler as fast as it
+	/// likes — each one a spawn outside anything this window controls.
+	/// </summary>
+	public int ExternalLaunchesPerMinute { get; set; } = 10;
+
+	/// <summary>
+	/// Returns a separate instance carrying the same values, including its own copies of <see cref="ExternalLaunchSchemes"/>
+	/// and <see cref="AllowedFrameOrigins"/>.
 	/// </summary>
 	/// <remarks>
 	/// A view applies settings through this rather than writing to the instance DI handed out: that instance is shared by every
@@ -120,14 +156,23 @@ public sealed class WebView2Settings
 			IsPinchZoomEnabled = IsPinchZoomEnabled,
 			AreDefaultScriptDialogsEnabled = AreDefaultScriptDialogsEnabled,
 			AreHostObjectsAllowed = AreHostObjectsAllowed,
+			AllowPermissions = AllowPermissions,
+			AllowDownloads = AllowDownloads,
+			ExternalLaunchesPerMinute = ExternalLaunchesPerMinute,
 		};
 
-		// The scheme list is the one mutable member, so it is the one that has to be rebuilt: a view adding a scheme must not
-		// edit what every other window will launch externally.
+		// The two lists are the mutable members, so they are the ones that have to be rebuilt: a view adding an entry must not
+		// edit what every other window will launch externally or let load in a frame.
 		copy.ExternalLaunchSchemes.Clear();
 		foreach (var scheme in ExternalLaunchSchemes)
 		{
 			copy.ExternalLaunchSchemes.Add(scheme);
+		}
+
+		copy.AllowedFrameOrigins.Clear();
+		foreach (var origin in AllowedFrameOrigins)
+		{
+			copy.AllowedFrameOrigins.Add(origin);
 		}
 
 		return copy;
