@@ -14,7 +14,11 @@ public class RootComponent(string selector, [DynamicallyAccessedMembers(Dynamica
 
 	/// <summary>The component type, which must implement <see cref="IComponent"/>.</summary>
 	[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]
-	public Type ComponentType { get; } = componentType ?? throw new ArgumentNullException(nameof(componentType));
+	public Type ComponentType { get; } = componentType is null
+		? throw new ArgumentNullException(nameof(componentType))
+		: typeof(IComponent).IsAssignableFrom(componentType)
+			? componentType
+			: throw NotAComponent(componentType);
 
 	/// <summary>Parameters passed to the component, or <see langword="null"/>.</summary>
 	public IDictionary<string, object?>? Parameters { get; } = parameters;
@@ -23,4 +27,8 @@ public class RootComponent(string selector, [DynamicallyAccessedMembers(Dynamica
 		webViewManager.AddRootComponentAsync(ComponentType, Selector, Parameters is null ? ParameterView.Empty : ParameterView.FromDictionary(Parameters));
 
 	internal Task RemoveFromWebViewManagerAsync(WebViewManager webViewManager) => webViewManager.RemoveRootComponentAsync(Selector);
+
+	/// <summary>The exception for a type that cannot render, naming the type that was passed.</summary>
+	private static ArgumentException NotAComponent(Type componentType) =>
+		new($"{componentType.Name} must implement {nameof(IComponent)} to be mounted at a selector.", nameof(componentType));
 }

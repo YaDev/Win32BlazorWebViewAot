@@ -7,6 +7,8 @@ namespace Win32BlazorWebViewAot;
 /// </summary>
 public sealed class BlazorWebViewInitializingEventArgs
 {
+	private WebView2Settings _settings;
+
 	/// <summary>
 	/// Creates arguments carrying a fresh <see cref="WebView2Settings"/>, which is what an application raising the event itself
 	/// wants; the library hands each view its copy of the registered instance instead.
@@ -16,7 +18,11 @@ public sealed class BlazorWebViewInitializingEventArgs
 	{
 	}
 
-	internal BlazorWebViewInitializingEventArgs(WebView2Settings settings) => Settings = settings;
+	internal BlazorWebViewInitializingEventArgs(WebView2Settings settings)
+	{
+		ArgumentNullException.ThrowIfNull(settings);
+		_settings = settings;
+	}
 
 	/// <summary>
 	/// The browser settings for THIS view, already a copy of the instance registered in dependency injection. Change what you
@@ -26,7 +32,17 @@ public sealed class BlazorWebViewInitializingEventArgs
 	/// The library applies whatever this holds once the browser exists, so edits made in this handler are not overwritten. Values
 	/// set on the registered instance stay the starting point for every other window — writing there would be a process-wide change.
 	/// </remarks>
-	public WebView2Settings Settings { get; set; }
+	/// <exception cref="ArgumentNullException">An assignment of <see langword="null"/>: startup dereferences these
+	/// settings, so failing there would say nothing about the assignment that left them out.</exception>
+	public WebView2Settings Settings
+	{
+		get => _settings;
+		set
+		{
+			ArgumentNullException.ThrowIfNull(value);
+			_settings = value;
+		}
+	}
 
 	/// <summary>
 	/// Where WebView2 keeps its profile (cache, cookies). Defaults to <c>%LocalAppData%\&lt;app&gt;.WebView2</c>,

@@ -42,6 +42,21 @@ public sealed class WebView2SettingsPerViewTests
 	}
 
 	[Fact]
+	public void Defaults_CloseFramesPermissionsAndDownloads()
+	{
+		var settings = new WebView2Settings();
+
+		// A desktop app has no browser chrome to show a frame's origin bar, a permission bubble or a download shelf, so all three
+		// start closed and an application opens the ones its own content needs.
+		Assert.Empty(settings.AllowedFrameOrigins);
+		Assert.False(settings.AllowPermissions);
+		Assert.False(settings.AllowDownloads);
+
+		// Launching something outside the app is allowed but counted, so a page in a loop cannot fill the shell with handlers.
+		Assert.Equal(10, settings.ExternalLaunchesPerMinute);
+	}
+
+	[Fact]
 	public void Copy_CarriesEverySetting()
 	{
 		var template = new WebView2Settings
@@ -58,7 +73,12 @@ public sealed class WebView2SettingsPerViewTests
 			IsZoomControlEnabled = true,
 			IsPinchZoomEnabled = true,
 			AreDefaultScriptDialogsEnabled = false,
+			AreHostObjectsAllowed = true,
+			AllowPermissions = true,
+			AllowDownloads = true,
+			ExternalLaunchesPerMinute = 0,
 		};
+		template.AllowedFrameOrigins.Add("https://example.com");
 
 		var copy = template.Copy();
 
@@ -75,7 +95,12 @@ public sealed class WebView2SettingsPerViewTests
 		Assert.True(copy.IsZoomControlEnabled);
 		Assert.True(copy.IsPinchZoomEnabled);
 		Assert.False(copy.AreDefaultScriptDialogsEnabled);
+		Assert.True(copy.AreHostObjectsAllowed);
+		Assert.True(copy.AllowPermissions);
+		Assert.True(copy.AllowDownloads);
+		Assert.Equal(0, copy.ExternalLaunchesPerMinute);
 		Assert.Equal(template.ExternalLaunchSchemes, copy.ExternalLaunchSchemes);
+		Assert.Equal(new[] { "https://example.com" }, copy.AllowedFrameOrigins);
 	}
 
 	[Fact]
@@ -86,8 +111,10 @@ public sealed class WebView2SettingsPerViewTests
 		var copy = template.Copy();
 		copy.IsStatusBarEnabled = true;
 		copy.ExternalLaunchSchemes.Add("web+test");
+		copy.AllowedFrameOrigins.Add("https://example.com");
 
 		Assert.False(template.IsStatusBarEnabled);
 		Assert.Equal(new[] { "http", "https", "mailto" }, template.ExternalLaunchSchemes);
+		Assert.Empty(template.AllowedFrameOrigins);
 	}
 }
