@@ -61,13 +61,15 @@ internal static partial class Program
 	/// <param name="ZoomControl">Whether keyboard zoom works.</param>
 	/// <param name="PinchZoom">Whether a pinch gesture zooms the page.</param>
 	/// <param name="ScriptDialogs">Whether the page may raise <c>alert</c>, <c>confirm</c> and <c>prompt</c>.</param>
+	/// <param name="HostObjects">Whether page script can reach objects the application registered.</param>
 	private sealed record ViewHardening(
 		bool PasswordAutosave,
 		bool GeneralAutofill,
 		bool SwipeNavigation,
 		bool ZoomControl,
 		bool PinchZoom,
-		bool ScriptDialogs);
+		bool ScriptDialogs,
+		bool HostObjects);
 
 	private static bool s_verbose;
 	private static TimeSpan s_hold = TimeSpan.FromMilliseconds(1200);
@@ -443,7 +445,8 @@ internal static partial class Program
 					settings.IsSwipeNavigationEnabled,
 					settings.IsZoomControlEnabled,
 					settings.IsPinchZoomEnabled,
-					settings.AreDefaultScriptDialogsEnabled));
+					settings.AreDefaultScriptDialogsEnabled,
+					settings.AreHostObjectsAllowed));
 			}
 		};
 

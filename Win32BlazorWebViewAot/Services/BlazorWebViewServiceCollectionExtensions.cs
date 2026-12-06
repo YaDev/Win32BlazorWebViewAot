@@ -14,16 +14,18 @@ public static class BlazorWebViewServiceCollectionExtensions
 	/// <example>
 	/// <code>
 	/// var services = new ServiceCollection();
-	/// services.AddSingleton(new WebView2Settings { AreDefaultScriptDialogsEnabled = false });   // optional, must come first
-	/// services.AddWin32BlazorWebViewAot();
+	/// services.AddSingleton(new WebView2Settings { AreDefaultScriptDialogsEnabled = false });   // optional
+	/// services.AddWin32BlazorWebViewAot(settings => settings.IsStatusBarEnabled = true);
 	/// #if DEBUG
 	/// services.AddBlazorWebViewDeveloperTools();
 	/// #endif
 	/// </code>
 	/// </example>
 	/// <remarks>
-	/// Every registration here uses <c>TryAdd</c>, so anything you register yourself before this call wins — that is how you configure
-	/// <see cref="WebView2Settings"/>. The returned builder adds one more option: sharing a single WebView2 environment across windows.
+	/// Every registration here uses <c>TryAdd</c>, so anything you register yourself wins — that is how you replace
+	/// <see cref="WebView2Settings"/> wholesale. To change a value without building an instance, use the overload that takes
+	/// a callback. The returned builder adds two more options: configuring those settings and sharing one WebView2
+	/// environment across windows.
 	/// </remarks>
 	public static IWin32BlazorWebViewAotBuilder AddWin32BlazorWebViewAot(this IServiceCollection services)
 	{
@@ -39,6 +41,24 @@ public static class BlazorWebViewServiceCollectionExtensions
 
 		// Share one browser across windows with: .UseSharedCoreWebView2Environment(environment)
 		return new Win32BlazorWebViewAotBuilder(services);
+	}
+
+	/// <summary>
+	/// Adds the services a Win32 Blazor Hybrid application needs and shapes their browser settings in the same call.
+	/// </summary>
+	/// <param name="services">The collection to register into.</param>
+	/// <param name="configure">Applied to every view's own copy of the settings; see
+	/// <see cref="IWin32BlazorWebViewAotBuilder.ConfigureWebView2Settings"/>.</param>
+	/// <remarks>
+	/// The callback lands on top of whichever <see cref="WebView2Settings"/> these services resolve, so it does not matter
+	/// whether the application registered one before this call or afterwards.
+	/// </remarks>
+	public static IWin32BlazorWebViewAotBuilder AddWin32BlazorWebViewAot(
+		this IServiceCollection services, Action<WebView2Settings> configure)
+	{
+		ArgumentNullException.ThrowIfNull(configure);
+
+		return AddWin32BlazorWebViewAot(services).ConfigureWebView2Settings(configure);
 	}
 
 	/// <summary>

@@ -1,4 +1,5 @@
 using DirectN.Extensions.Com;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Win32BlazorWebViewAot;
 
@@ -88,6 +89,12 @@ public sealed class WebView2Settings
 	public IList<string> ExternalLaunchSchemes { get; } = ["http", "https", "mailto"];
 
 	/// <summary>
+	/// Whether page script may reach objects the application registered as host objects. Off: such an object is a bridge from
+	/// whatever the page loads straight into application code, so it is opened deliberately, per view, and never by default.
+	/// </summary>
+	public bool AreHostObjectsAllowed { get; set; }
+
+	/// <summary>
 	/// Returns a separate instance carrying the same values, including its own copy of
 	/// <see cref="ExternalLaunchSchemes"/>.
 	/// </summary>
@@ -112,6 +119,7 @@ public sealed class WebView2Settings
 			IsZoomControlEnabled = IsZoomControlEnabled,
 			IsPinchZoomEnabled = IsPinchZoomEnabled,
 			AreDefaultScriptDialogsEnabled = AreDefaultScriptDialogsEnabled,
+			AreHostObjectsAllowed = AreHostObjectsAllowed,
 		};
 
 		// The scheme list is the one mutable member, so it is the one that has to be rebuilt: a view adding a scheme must not
@@ -146,6 +154,28 @@ public sealed class WebView2Settings
 		return view;
 	}
 
+	/// <summary>
+	/// The settings one view starts from: a copy of the registered template, unlocked for developer tools if asked, then
+	/// shaped by every callback <c>ConfigureWebView2Settings</c> added.
+	/// </summary>
+	/// <remarks>
+	/// Callbacks run on the copy rather than on the template, so they reach an instance the application registers after the
+	/// call that added them — and still never write through the object every window shares. Last in the chain before the
+	/// application's own <see cref="BlazorWebView.BlazorWebViewInitializing"/> handler, which has the final word.
+	/// </remarks>
+	internal static WebView2Settings ForView(IServiceProvider services, bool developerTools)
+	{
+		ArgumentNullException.ThrowIfNull(services);
+
+		var view = services.GetRequiredService<WebView2Settings>().WithDeveloperTools(developerTools);
+		foreach (var callback in services.GetServices<WebView2SettingsCallback>())
+		{
+			callback.Configure(view);
+		}
+
+		return view;
+	}
+
 	internal void Apply(IComObject<ICoreWebView2Controller> controller, IComObject<ICoreWebView2> webView)
 	{
 		using var settings = webView.Settings ?? throw new InvalidOperationException("WebView2 returned no settings.");
@@ -166,9 +196,9 @@ public sealed class WebView2Settings
 		settings.IsGeneralAutofillEnabled = IsGeneralAutofillEnabled;
 		settings.IsSwipeNavigationEnabled = IsSwipeNavigationEnabled;
 
-		// Host objects are a bridge into application code: they stay off unless an app registers one explicitly.
+		// Host objects are a bridge into application code: they stay off unless an app opens one deliberately.
 		// (ExternalLaunchSchemes is not a WebView2 setting; the navigation handler enforces it before any shell call.)
-		settings.AreHostObjectsAllowed = false;
+		settings.AreHostObjectsAllowed = AreHostObjectsAllowed;
 
 		controller.ZoomFactor = ZoomFactor;
 	}

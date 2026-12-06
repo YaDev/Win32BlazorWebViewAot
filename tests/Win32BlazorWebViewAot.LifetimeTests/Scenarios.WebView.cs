@@ -582,7 +582,8 @@ internal static partial class Program
 			SwipeNavigation: false,
 			ZoomControl: false,
 			PinchZoom: false,
-			ScriptDialogs: true);
+			ScriptDialogs: true,
+			HostObjects: false);
 
 		s_notes.Add($"browser settings as applied: {applied}");
 		if (applied != expected)
@@ -599,6 +600,7 @@ internal static partial class Program
 		configured.IsZoomControlEnabled = true;
 		configured.IsPinchZoomEnabled = true;
 		configured.AreDefaultScriptDialogsEnabled = false;
+		configured.AreHostObjectsAllowed = true;
 
 		var second = OpenWindow(services, delay);
 		try
@@ -612,7 +614,8 @@ internal static partial class Program
 				SwipeNavigation: true,
 				ZoomControl: true,
 				PinchZoom: true,
-				ScriptDialogs: false);
+				ScriptDialogs: false,
+				HostObjects: true);
 
 			s_notes.Add($"browser settings as overridden: {applied}");
 			if (applied != overridden)
@@ -647,7 +650,8 @@ internal static partial class Program
 			SwipeNavigation: false,
 			ZoomControl: false,
 			PinchZoom: false,
-			ScriptDialogs: true);
+			ScriptDialogs: true,
+			HostObjects: false);
 
 		// The first window opts out of two hardening switches for itself, the way an app would for a window that shows documents a
 		// user might want to zoom or save a password in.
@@ -675,7 +679,8 @@ internal static partial class Program
 			SwipeNavigation: false,
 			ZoomControl: true,
 			PinchZoom: false,
-			ScriptDialogs: true);
+			ScriptDialogs: true,
+			HostObjects: false);
 
 		s_notes.Add($"window A: {applied}");
 		if (applied != expected)

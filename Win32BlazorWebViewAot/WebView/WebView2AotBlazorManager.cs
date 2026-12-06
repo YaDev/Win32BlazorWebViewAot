@@ -130,9 +130,10 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		// The instance in dependency injection is the application's template, shared by every window, so this view works on a copy
 		// of it. Developer tools unlock two settings at once: the console itself, and the accelerator keys it needs — F12 is one of
 		// the browser accelerator keys, so leaving those off would keep the console shut. Both go on the copy; writing them into the
-		// template used to switch developer tools on for every later window in the process.
+		// template used to switch developer tools on for every later window in the process. ConfigureWebView2Settings
+		// callbacks are applied by the same call, for the same reason.
 		var initializingArgs = new BlazorWebViewInitializingEventArgs(
-			_services.GetRequiredService<WebView2Settings>().WithDeveloperTools(_developerTools.Enabled));
+			WebView2Settings.ForView(_services, _developerTools.Enabled));
 		_blazorWebViewInitializing?.Invoke(initializingArgs);
 
 		// Read back after the handler ran: an application may assign a settings object of its own rather than edit this one.

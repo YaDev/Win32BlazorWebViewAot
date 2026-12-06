@@ -7,6 +7,16 @@ internal sealed class Win32BlazorWebViewAotBuilder(IServiceCollection services) 
 {
 	public IServiceCollection Services { get; } = services ?? throw new ArgumentNullException(nameof(services));
 
+	public IWin32BlazorWebViewAotBuilder ConfigureWebView2Settings(Action<WebView2Settings> configure)
+	{
+		ArgumentNullException.ThrowIfNull(configure);
+
+		// One registration per callback: a view reads them all when it builds its own copy, so the order relative to the
+		// application's own settings registration does not matter.
+		Services.AddSingleton(new WebView2SettingsCallback(configure));
+		return this;
+	}
+
 	public IWin32BlazorWebViewAotBuilder UseSharedCoreWebView2Environment(IComObject<ICoreWebView2Environment> environment)
 	{
 		ArgumentNullException.ThrowIfNull(environment);
