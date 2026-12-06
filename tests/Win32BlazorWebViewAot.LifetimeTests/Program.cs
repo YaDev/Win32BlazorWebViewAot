@@ -61,13 +61,15 @@ internal static partial class Program
 	/// <param name="ZoomControl">Whether keyboard zoom works.</param>
 	/// <param name="PinchZoom">Whether a pinch gesture zooms the page.</param>
 	/// <param name="ScriptDialogs">Whether the page may raise <c>alert</c>, <c>confirm</c> and <c>prompt</c>.</param>
+	/// <param name="HostObjects">Whether page script can reach objects the application registered.</param>
 	private sealed record ViewHardening(
 		bool PasswordAutosave,
 		bool GeneralAutofill,
 		bool SwipeNavigation,
 		bool ZoomControl,
 		bool PinchZoom,
-		bool ScriptDialogs);
+		bool ScriptDialogs,
+		bool HostObjects);
 
 	private static bool s_verbose;
 	private static TimeSpan s_hold = TimeSpan.FromMilliseconds(1200);
@@ -220,6 +222,8 @@ internal static partial class Program
 				(sp, ms) => AbandonedViewLeavesNothingBehind(sp, ms)),
 			("85 A deferred answer survives a forced collection", (sp, ms) => DeferredAnswerSurvivesCollection(sp, ms)),
 			("86 A large ranged request does not buffer the asset", (sp, ms) => LargeRangedRequestDoesNotBufferTheAsset(sp, ms)),
+			("87 A page cannot open a frame, grab a permission or start a download by default",
+				(sp, ms) => FramesPermissionsAndDownloadsAreRefusedByDefault(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),
@@ -347,6 +351,7 @@ internal static partial class Program
 		string? newWindowUri = null,
 		string? navigateUri = null,
 		string? foreignPageUri = null,
+		bool foreignPageHost = false,
 		Action<BlazorWebViewInitializingEventArgs>? initializing = null)
 	{
 		var window = new BorderlessBlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests")
@@ -355,7 +360,9 @@ internal static partial class Program
 			QuitOnDestroy = false,
 		};
 
-		Configure(window.View, services, delay, throwException, awaitJsInterop, newWindowUri, navigateUri, foreignPageUri, initializing);
+		Configure(
+			window.View, services, delay, throwException, awaitJsInterop, newWindowUri, navigateUri,
+			foreignPageUri, foreignPageHost, initializing);
 
 		window.Show();
 
@@ -378,6 +385,7 @@ internal static partial class Program
 		string? newWindowUri = null,
 		string? navigateUri = null,
 		string? foreignPageUri = null,
+		bool foreignPageHost = false,
 		Action<BlazorWebViewInitializingEventArgs>? initializing = null)
 	{
 		view.HostPage = @"wwwroot\index.html";
@@ -411,7 +419,7 @@ internal static partial class Program
 			s_urlLoading.Enqueue($"{e.UrlLoadingStrategy} {e.Url}");
 		};
 
-		if (foreignPageUri is not null)
+		if (foreignPageUri is not null || foreignPageHost)
 		{
 			// Scenario 40 needs a document under an origin this app does not own, and it has to come from local content: the app's
 			// own address answers only its own origin, so every other loopback port or scheme simply fails to load. A mapped
@@ -443,7 +451,8 @@ internal static partial class Program
 					settings.IsSwipeNavigationEnabled,
 					settings.IsZoomControlEnabled,
 					settings.IsPinchZoomEnabled,
-					settings.AreDefaultScriptDialogsEnabled));
+					settings.AreDefaultScriptDialogsEnabled,
+					settings.AreHostObjectsAllowed));
 			}
 		};
 

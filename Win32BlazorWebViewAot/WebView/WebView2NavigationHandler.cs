@@ -4,14 +4,30 @@ using Microsoft.Extensions.Logging;
 namespace Win32BlazorWebViewAot;
 
 /// <summary>
-/// Keeps the browser on the application's own origin and hands everything else to the OS.
+/// Keeps the browser on the application's own origin and hands everything else to the OS, up to a rate.
 /// </summary>
-internal sealed class WebView2NavigationHandler(Uri appOrigin, ILogger logger, Action<UrlLoadingEventArgs>? urlLoading, IList<string> externalLaunchSchemes)
+internal sealed class WebView2NavigationHandler(
+	Uri appOrigin,
+	ILogger logger,
+	Action<UrlLoadingEventArgs>? urlLoading,
+	WebView2Settings settings,
+	TimeProvider? clock = null)
 {
+	/// <summary>The window a launch is counted in: one minute, sliding.</summary>
+	private static readonly TimeSpan LaunchWindow = TimeSpan.FromMinutes(1);
+
 	private readonly Uri _appOrigin = appOrigin;
 	private readonly ILogger _logger = logger;
 	private readonly Action<UrlLoadingEventArgs>? _urlLoading = urlLoading;
-	private readonly IList<string> _externalLaunchSchemes = externalLaunchSchemes;
+	private readonly IList<string> _externalLaunchSchemes = settings.ExternalLaunchSchemes;
+	private readonly int _externalLaunchesPerMinute = settings.ExternalLaunchesPerMinute;
+	private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+	/// <summary>
+	/// When each scheme was last handed to the shell, oldest first. One view, so one window's page
+	/// cannot spend another's allowance.
+	/// </summary>
+	private readonly Dictionary<string, Queue<long>> _externalLaunches = new(StringComparer.OrdinalIgnoreCase);
 
 	public void OnNavigationStarting(ICoreWebView2NavigationStartingEventArgs args)
 	{
@@ -61,8 +77,9 @@ internal sealed class WebView2NavigationHandler(Uri appOrigin, ILogger logger, A
 	}
 
 	/// <summary>
-	/// Shell-executes a navigation only when its scheme is on the allow-list. Everything else — <c>file:</c>,
-	/// <c>search-ms:</c>, custom protocol handlers — blocked here rather than reaching the OS loader.
+	/// Shell-executes a navigation only when its scheme is on the allow-list and this view has a launch
+	/// left this minute. Everything else — <c>file:</c>, <c>search-ms:</c>, custom protocol handlers — is
+	/// blocked here rather than reaching the OS loader.
 	/// </summary>
 	private void TryLaunchExternalBrowser(Uri uri)
 	{
@@ -72,7 +89,57 @@ internal sealed class WebView2NavigationHandler(Uri appOrigin, ILogger logger, A
 			return;
 		}
 
+		if (!TryAllowExternalLaunch(_externalLaunches, uri.Scheme, _externalLaunchesPerMinute, _clock))
+		{
+			_logger.ExternalLaunchThrottled(uri, _externalLaunchesPerMinute);
+			return;
+		}
+
 		LaunchInExternalBrowser(uri, target);
+	}
+
+	/// <summary>
+	/// Whether a launch of this scheme still fits in the last minute, recording it when it does. Zero is unlimited and counts
+	/// nothing.
+	/// </summary>
+	/// <remarks>
+	/// The history is passed in rather than held here, so the decision has no state of its own to reason
+	/// about — and a test can move time instead of waiting for it. Timestamps come from
+	/// <see cref="TimeProvider.GetTimestamp"/>, which keeps counting even if somebody changes the clock.
+	/// </remarks>
+	internal static bool TryAllowExternalLaunch(
+		Dictionary<string, Queue<long>> launchesPerScheme,
+		string schemeKey,
+		int perMinuteLimit,
+		TimeProvider clock)
+	{
+		ArgumentNullException.ThrowIfNull(launchesPerScheme);
+		ArgumentNullException.ThrowIfNull(clock);
+
+		if (perMinuteLimit <= 0)
+		{
+			return true;
+		}
+
+		var now = clock.GetTimestamp();
+		if (!launchesPerScheme.TryGetValue(schemeKey, out var launches))
+		{
+			launches = [];
+			launchesPerScheme[schemeKey] = launches;
+		}
+
+		while (launches.Count > 0 && clock.GetElapsedTime(launches.Peek(), now) >= LaunchWindow)
+		{
+			launches.Dequeue();
+		}
+
+		if (launches.Count >= perMinuteLimit)
+		{
+			return false;
+		}
+
+		launches.Enqueue(now);
+		return true;
 	}
 
 	/// <summary>

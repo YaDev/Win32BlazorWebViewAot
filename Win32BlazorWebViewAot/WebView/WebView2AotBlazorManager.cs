@@ -65,6 +65,7 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 	private CoreWebView2Events? _webViewEvents;
 	private WebView2ResourceHandler? _resourceHandler;
 	private WebView2NavigationHandler? _navigationHandler;
+	private WebView2FrameAndPermissionHandler? _frameAndPermissionHandler;
 	private IComObject<ICoreWebView2Environment>? _environment;
 	private bool _ownsEnvironment;
 	private volatile bool _isDisposed;
@@ -130,9 +131,10 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		// The instance in dependency injection is the application's template, shared by every window, so this view works on a copy
 		// of it. Developer tools unlock two settings at once: the console itself, and the accelerator keys it needs — F12 is one of
 		// the browser accelerator keys, so leaving those off would keep the console shut. Both go on the copy; writing them into the
-		// template used to switch developer tools on for every later window in the process.
+		// template used to switch developer tools on for every later window in the process. ConfigureWebView2Settings
+		// callbacks are applied by the same call, for the same reason.
 		var initializingArgs = new BlazorWebViewInitializingEventArgs(
-			_services.GetRequiredService<WebView2Settings>().WithDeveloperTools(_developerTools.Enabled));
+			WebView2Settings.ForView(_services, _developerTools.Enabled));
 		_blazorWebViewInitializing?.Invoke(initializingArgs);
 
 		// Read back after the handler ran: an application may assign a settings object of its own rather than edit this one.
@@ -164,7 +166,8 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		_blazorWebViewInitialized?.Invoke(new BlazorWebViewInitializedEventArgs(
 			_environment, controller, webView, _host.CompositionController));
 
-		_navigationHandler = new WebView2NavigationHandler(AppOriginUri, _logger, _urlLoading, viewSettings.ExternalLaunchSchemes);
+		_navigationHandler = new WebView2NavigationHandler(AppOriginUri, _logger, _urlLoading, viewSettings);
+		_frameAndPermissionHandler = new WebView2FrameAndPermissionHandler(AppOriginUri, viewSettings, _logger);
 		// The dispatcher is what lets a large asset be copied on a pool thread and answered back here; without one the handler
 		// copies inline, which is the behavior before deferrals existed.
 		_resourceHandler = new WebView2ResourceHandler(this, _environment, _logger, _dispatcher);
@@ -175,6 +178,12 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		_webViewEvents.NavigationStarting += OnNavigationStarting;
 		_webViewEvents.NewWindowRequested += OnNewWindowRequested;
 		_webViewEvents.ProcessFailed += OnProcessFailed;
+
+		// Frames, devices and files: three requests a browser answers with UI this window does not
+		// have, so the view answers them from its own settings copy.
+		_webViewEvents.FrameNavigationStarting += OnFrameNavigationStarting;
+		_webViewEvents.PermissionRequested += OnPermissionRequested;
+		_webViewEvents.DownloadStarting += OnDownloadStarting;
 
 		// Only this app's own origin: everything else the page asks for belongs to the network and must not come near managed code.
 		WebView2ResourceHandler.RegisterFilter(webView, AppOriginUri);
@@ -302,7 +311,11 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		await Dispatcher.InvokeAsync(ReleaseBridge).ConfigureAwait(true);
 	}
 
-	private void ReleaseBridge() => Interlocked.Exchange(ref _webViewEvents, null)?.Dispose();
+	private void ReleaseBridge()
+	{
+		Interlocked.Exchange(ref _frameAndPermissionHandler, null);
+		Interlocked.Exchange(ref _webViewEvents, null)?.Dispose();
+	}
 
 	/// <summary>
 	/// Answers every still-pending call into JavaScript with a failure, so its awaiter unwinds instead of hanging on a
@@ -392,6 +405,15 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 
 	private void OnNewWindowRequested(object? sender, ICoreWebView2NewWindowRequestedEventArgs eventArgs) =>
 		_navigationHandler?.OnNewWindowRequested(eventArgs);
+
+	private void OnFrameNavigationStarting(object? sender, ICoreWebView2NavigationStartingEventArgs eventArgs) =>
+		_frameAndPermissionHandler?.OnFrameNavigationStarting(eventArgs);
+
+	private void OnPermissionRequested(object? sender, ICoreWebView2PermissionRequestedEventArgs eventArgs) =>
+		_frameAndPermissionHandler?.OnPermissionRequested(eventArgs);
+
+	private void OnDownloadStarting(object? sender, ICoreWebView2DownloadStartingEventArgs eventArgs) =>
+		_frameAndPermissionHandler?.OnDownloadStarting(eventArgs);
 
 	private void OnWebMessageReceived(object? sender, ICoreWebView2WebMessageReceivedEventArgs eventArgs)
 	{
