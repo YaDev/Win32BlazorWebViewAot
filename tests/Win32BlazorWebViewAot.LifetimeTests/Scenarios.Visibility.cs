@@ -617,4 +617,353 @@ internal static partial class Program
 			throw new InvalidOperationException($"The worker thread failed: {threadError}");
 		}
 	}
+	/// <summary>
+	/// Scenario 90: the browser is held back until its page has painted. The window itself appears as it always does, so what is measured is
+	/// the state of the gate at two moments — once nothing has been drawn yet (the initialized event, where the controller exists but no frame
+	/// does) and once the page has rendered. The application's flag stays <see langword="true"/> throughout: the gate is not an override of it.
+	/// What holds the pixels back is the browser's visual staying out of the composition tree, which is what <c>IsPaintGated</c> reports; the
+	/// controller is deliberately told to render the whole time. That third reading pins the trap this design had to avoid: a controller with
+	/// IsVisible false produces no frames at all, so its page could never report that it had painted and only the timeout would ever open the
+	/// gate. Whether pixels actually reach the screen is the frame guard's job (plan_white_screen.md Task 4), not this scenario's.
+	/// </summary>
+	private static void StartingViewWaitsForFirstPaint(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		(bool App, bool Browser, bool Gated)? unpainted = null;
+		(bool App, bool Browser, bool Gated)? painted = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests paint gate");
+					Configure(window.View, services, delay);
+
+					// No timeout: the only thing allowed to open this gate is the page's own signal, so a green run proves the signal path works
+					// rather than proving a timer fired first. Scenario 91 covers the timer.
+					window.View.FirstPaintTimeoutMs = 0;
+
+					// The controller exists here and no frame has been produced yet: this is the moment the gate must be holding.
+					window.View.BlazorWebViewInitialized += (_, _) => unpainted = ReadGateState(window.View);
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			WaitFor(() => unpainted is not null, TimeSpan.FromSeconds(60), "the gate state during start-up to be recorded");
+
+			// The page has to come up even though nothing was shown yet: the gate hides pixels, it does not stop start-up.
+			WaitFor(() => BackgroundWorkState.Started >= 1, TimeSpan.FromSeconds(90), "a gated view's page to render");
+
+			if (!queue.TryPost(() => painted = ReadGateState(window!.View)))
+			{
+				throw new InvalidOperationException("The loop's queue refused the read, so it could not be tested.");
+			}
+
+			WaitFor(() => painted is not null, TimeSpan.FromSeconds(30), "the gate state after painting to be recorded");
+
+			// Held by the gate, and rendering: without that combination the gate could never open on its own.
+			if (unpainted != (true, true, true))
+			{
+				throw new InvalidOperationException(
+					$"An unpainted browser should be gated while still rendering, with the app's own flag untouched, " +
+					$"got {FormatGate(unpainted)}.");
+			}
+
+			if (painted != (true, true, false))
+			{
+				throw new InvalidOperationException($"A painted browser should be visible with its gate open, got {FormatGate(painted)}.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// Scenario 91: a start-up that can never paint still stops hiding itself. Every navigation is cancelled, so no document reaches the
+	/// browser and the page's own paint signal can never arrive; only the timeout can end the gate. Without it the window would keep showing
+	/// an empty surface for as long as the application left it open.
+	/// </summary>
+	private static void UnpaintedStartupReleasesOnTimeout(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		bool? heldDuringStartUp = null;
+		(bool Gated, bool Browser)? state = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests paint timeout");
+					Configure(window.View, services, delay);
+
+					// Short enough that the scenario does not wait on a default of seconds, long enough that no real first frame can beat it.
+					window.View.FirstPaintTimeoutMs = 750;
+
+					// Nothing is ever served to the browser: no document means no frame and therefore no paint signal.
+					window.View.UrlLoading += (_, e) => e.UrlLoadingStrategy = UrlLoadingStrategy.Hide;
+					window.View.BlazorWebViewInitialized += (_, _) => heldDuringStartUp = window.View.IsPaintGated;
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			WaitFor(() => heldDuringStartUp is not null, TimeSpan.FromSeconds(60), "the browser to be created with nothing to paint");
+
+			if (heldDuringStartUp != true)
+			{
+				throw new InvalidOperationException("A browser with no document should start behind the gate.");
+			}
+
+			// Read on the owning thread until the timeout has had its chance: 40 rounds of half a second is far past 750 ms.
+			var released = false;
+			for (var attempt = 0; attempt < 40 && !released; attempt++)
+			{
+				state = null;
+
+				if (!queue.TryPost(() => state = (window!.View.IsPaintGated, window.View.Controller?.IsVisible ?? false)))
+				{
+					throw new InvalidOperationException("The loop's queue refused the read, so it could not be tested.");
+				}
+
+				WaitFor(() => state is not null, TimeSpan.FromSeconds(10), "the gate state to be recorded");
+				released = state == (false, true);
+
+				if (!released)
+				{
+					Thread.Sleep(500);
+				}
+			}
+
+			if (!released)
+			{
+				throw new InvalidOperationException(
+					$"A start-up that can never paint must be released by the timeout; last state was gated {state?.Gated}, " +
+					$"browser visible {state?.Browser}.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// Scenario 92: the gate opens, and a view the application hid stays hidden. Both owners write to one browser, so an open gate must not
+	/// become a way of showing something the application asked to keep off screen — and setting the application's flag back has to bring the
+	/// page up, because by then it is painted.
+	/// </summary>
+	private static void AppKeepsViewHiddenAfterPaintGate(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		(bool App, bool Browser, bool Gated)? hidden = null;
+		(bool App, bool Browser, bool Gated)? shown = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests gate yields to app");
+					Configure(window.View, services, delay);
+
+					// The application's own decision, taken before start-up: the gate must not undo it later.
+					window.View.IsVisible = false;
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			// The page renders while hidden, which is also the moment the gate opens.
+			WaitFor(() => BackgroundWorkState.Started >= 1, TimeSpan.FromSeconds(90), "a hidden gated view's page to render");
+
+			if (!queue.TryPost(() => hidden = ReadGateState(window!.View)))
+			{
+				throw new InvalidOperationException("The loop's queue refused the read, so it could not be tested.");
+			}
+
+			WaitFor(() => hidden is not null, TimeSpan.FromSeconds(30), "the hidden state to be recorded");
+
+			if (hidden != (false, false, false))
+			{
+				throw new InvalidOperationException(
+					$"An open gate must leave an app-hidden view hidden, got {FormatGate(hidden)}.");
+			}
+
+			if (!queue.TryPost(() => window!.View.IsVisible = true))
+			{
+				throw new InvalidOperationException("The loop's queue refused the show, so it could not be tested.");
+			}
+
+			if (!queue.TryPost(() => shown = ReadGateState(window!.View)))
+			{
+				throw new InvalidOperationException("The loop's queue refused the second read, so it could not be tested.");
+			}
+
+			WaitFor(() => shown is not null, TimeSpan.FromSeconds(30), "the shown state to be recorded");
+
+			if (shown != (true, true, false))
+			{
+				throw new InvalidOperationException($"A view shown by the application should display its page, got {FormatGate(shown)}.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>Reads the three answers that describe the paint gate. Always called on the window's own thread: the controller belongs to
+	/// that apartment, so a read from the harness thread would be unsupported rather than proof.</summary>
+	private static (bool App, bool Browser, bool Gated) ReadGateState(BlazorWebView view) =>
+		(view.IsVisible, view.Controller?.IsVisible ?? false, view.IsPaintGated);
+
+	private static string FormatGate((bool App, bool Browser, bool Gated)? state) =>
+		state is null ? "nothing recorded" : $"app {state.Value.App}, browser {state.Value.Browser}, gated {state.Value.Gated}";
+
 }

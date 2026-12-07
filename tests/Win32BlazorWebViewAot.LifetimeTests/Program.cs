@@ -230,6 +230,10 @@ internal static partial class Program
 				(sp, ms) => UnclaimedFailureEndsProcessUnderEachPolicy(sp, ms)),
 			("89 A ProcessExit handler that dispatches to the UI thread does not hang shutdown",
 				(sp, ms) => ProcessExitHandlerDispatchingToUiThreadDoesNotHang(sp, ms)),
+			("90 A starting view stays hidden until its page paints", (sp, ms) => StartingViewWaitsForFirstPaint(sp, ms)),
+			("91 An unpainted start-up is released by the timeout", (sp, ms) => UnpaintedStartupReleasesOnTimeout(sp, ms)),
+			("92 The app keeps a view hidden after the paint gate releases",
+				(sp, ms) => AppKeepsViewHiddenAfterPaintGate(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),

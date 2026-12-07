@@ -180,15 +180,23 @@ internal sealed class CompositionWebViewHost : IDisposable
 			// The browser has no window of its own, so keyboard messages reach it only through this interface.
 			_inPlaceActiveObject = compositionController.As<IOleInPlaceActiveObject>();
 
-			// Attach the visual before navigating: a browser with no render target paints nothing and never recovers.
-			compositionController.RootVisualTarget = Target.RootVisual;
-
 			var clientRect = _window.ClientRect;
 			baseController.Bounds = clientRect;
 
-			// What the browser is shown for is decided by the two owners below, not by this method: a view the app hid
-			// before startup finished must stay hidden, and so must one whose window was hidden while it initialized.
+			// The two controller owners go in before the render target does, so a choice made before the browser existed — a view the
+			// app hid during startup, or a window that was hidden while it initialized — is applied as soon as there is one.
 			ApplyVisibility();
+
+			// The browser renders into a visual of its own instead of straight into the root, which is what makes it possible to hold
+			// the page back: the render target exists from this moment (a browser with no render target paints nothing and never
+			// recovers), while the visual joins the tree only when the paint gate opens. The controller stays visible throughout —
+			// measured, a controller with IsVisible false produces no frames at all, so hiding it would also hide the very signal that
+			// says the page has painted.
+			_browserVisual = Target.Compositor.CreateSpriteVisual();
+			SizeBrowserVisual(clientRect);
+			compositionController.RootVisualTarget = _browserVisual;
+			UpdateBrowserAttachment();
+
 			Target.Resize(clientRect);
 		}
 		catch
@@ -233,6 +241,9 @@ internal sealed class CompositionWebViewHost : IDisposable
 			return;
 		}
 
+		// A child visual is not sized by its parent, so the browser's visual follows the client area by hand.
+		SizeBrowserVisual(clientRect);
+
 		Target.Resize(clientRect);
 
 		if (_controller is { } controller)
@@ -249,11 +260,89 @@ internal sealed class CompositionWebViewHost : IDisposable
 		}
 	}
 
-	// Two independent reasons to stop rendering: the window is minimized or hidden, and the application asked for an
-	// invisible view. Each owner sets its own flag and the answer is the AND of both, computed here — a plain write from
-	// either side lets one owner undo the other, so a resize used to re-show a view the app had hidden.
+	// Two independent reasons for the browser to stop rendering: the window is minimized or hidden, and the application asked for an
+	// invisible view. Each owner sets its own flag and the answer is the AND of both, computed here — a plain write from either side
+	// lets one owner undo the other, so a resize used to re-show a view the app had hidden.
 	private bool _windowVisible = true;
 	private bool _contentVisible = true;
+
+	// A third reason exists, and it hides nothing by writing to the controller. A browser's first presented frame is opaque and carries
+	// no page, so a view shown at that moment shows white for as long as the document takes to load. BeginPaintGate keeps the browser's
+	// visual out of the composition tree until the page reports a painted frame, and ReleasePaintGate puts it in for good. Keeping the
+	// controller visible while gated is what makes the signal reachable: with IsVisible false Chromium produces no frames, so nothing is
+	// ever drawn and nothing ever reports that it has been.
+	private SpriteVisual? _browserVisual;
+	private bool _browserAttached;
+	private bool _paintGated;
+
+	/// <summary>Whether the paint gate is holding this browser's visual out of the composition tree right now. A browser that is hidden
+	/// for another reason has nothing to hold back, so an attached visual means the gate is open even when it was never released.</summary>
+	internal bool IsPaintGated => _paintGated && !_browserAttached;
+
+	/// <summary>
+	/// Keeps the browser's visual out of the composition tree until <see cref="ReleasePaintGate"/> runs. Asked for before the browser
+	/// exists as well: the flag is what carries the decision, because there is no visual to hold back yet.
+	/// </summary>
+	internal void BeginPaintGate()
+	{
+		_paintGated = true;
+		UpdateBrowserAttachment();
+	}
+
+	/// <summary>Ends the gate for good. Later navigations are not gated again, so a reload never blanks the window.</summary>
+	internal void ReleasePaintGate()
+	{
+		if (!_paintGated)
+		{
+			return;
+		}
+
+		_paintGated = false;
+		UpdateBrowserAttachment();
+	}
+
+	/// <summary>
+	/// Adds the browser's visual to the window's tree. Called once per browser: a visual added twice would be moved, not duplicated.
+	/// </summary>
+	private void AttachBrowserVisual()
+	{
+		if (_isDisposed || _browserAttached || _browserVisual is not { } visual)
+		{
+			return;
+		}
+
+		_browserAttached = true;
+		// InsertAtTop: the browser composes above anything else the window draws, which is what a later backdrop sibling goes under.
+		Target.RootVisual.Children.InsertAtTop(visual);
+		Target.Commit();
+	}
+
+	/// <summary>
+	/// Decides whether the browser's visual belongs in the tree: once it is there it stays, and before that it goes in when the page has
+	/// painted — or sooner, when something else already hides the browser. A minimized window or an application flag off leaves nothing to
+	/// protect, and attaching then means a later show reveals the page as soon as it draws rather than waiting on the gate.
+	/// </summary>
+	private void UpdateBrowserAttachment()
+	{
+		if (_browserAttached)
+		{
+			return;
+		}
+
+		// Held only while the browser would otherwise be on screen: once either owner hides it there is nothing left to protect.
+		if (!_paintGated || !_windowVisible || !_contentVisible)
+		{
+			AttachBrowserVisual();
+		}
+	}
+
+	private void SizeBrowserVisual(RECT clientRect)
+	{
+		if (_browserVisual is { } visual)
+		{
+			visual.Size = new System.Numerics.Vector2(clientRect.Width, clientRect.Height);
+		}
+	}
 
 	/// <summary>
 	/// Hides or shows the browser because the window did: minimized, restored, hidden or shown. Before the browser exists
@@ -268,6 +357,7 @@ internal sealed class CompositionWebViewHost : IDisposable
 
 		_windowVisible = visible;
 		ApplyVisibility();
+		UpdateBrowserAttachment();
 	}
 
 	/// <summary>
@@ -283,6 +373,7 @@ internal sealed class CompositionWebViewHost : IDisposable
 
 		_contentVisible = visible;
 		ApplyVisibility();
+		UpdateBrowserAttachment();
 	}
 
 	/// <summary>Pushes the combined decision to the browser, which is the only thing that ever gets written.</summary>
@@ -473,6 +564,22 @@ internal sealed class CompositionWebViewHost : IDisposable
 			{
 				// The browser process may already be gone.
 			}
+		}
+
+		// The visual goes with the browser it rendered: a start attempt that is retried creates a fresh one.
+		if (Interlocked.Exchange(ref _browserVisual, null) is { } browserVisual)
+		{
+			_browserAttached = false;
+			try
+			{
+				Target.RootVisual.Children.Remove(browserVisual);
+			}
+			catch (Exception)
+			{
+				// The tree may already be gone with the window.
+			}
+
+			browserVisual.Dispose();
 		}
 
 		var controller = Interlocked.Exchange(ref _controller, null);

@@ -242,6 +242,27 @@ public class BlazorWebView : IAsyncDisposable
 
 	private bool _isVisible = true;
 
+	/// <summary>
+	/// Whether a view that is starting stays off screen until its page has drawn a first frame. On by default: creating the browser
+	/// takes most of a second, and a browser shown before then fills the window with an opaque surface that carries no page.
+	/// The window itself still appears when <see cref="Win32Window.Run"/> is called — only the browser is held back, so the client area
+	/// shows what the window paints. Set it to <see langword="false"/> before starting to show the browser as soon as it exists, which
+	/// is how every release up to 1.2 behaved.
+	/// </summary>
+	public bool HideUntilFirstPaint { get; set; } = true;
+
+	/// <summary>
+	/// How long <see cref="HideUntilFirstPaint"/> waits for a first frame before the browser is shown anyway, in milliseconds
+	/// (3000 by default). A page that never paints — a navigation the app cancels, or one that fails to load — would otherwise stay off
+	/// screen for as long as the window stayed open. Zero or a negative number removes the wait, so only the page's own signal opens it.
+	/// </summary>
+	public int FirstPaintTimeoutMs { get; set; } = DefaultFirstPaintTimeoutMs;
+
+	private const int DefaultFirstPaintTimeoutMs = 3000;
+
+	/// <summary><see langword="true"/> while the start-up paint gate holds this view's browser off screen.</summary>
+	internal bool IsPaintGated => _compositionHost.IsPaintGated;
+
 	/// <summary><see langword="true"/> once disposal has started.</summary>
 	public bool IsDisposed => _disposeTask is not null;
 
@@ -377,6 +398,35 @@ public class BlazorWebView : IAsyncDisposable
 		}
 	}
 
+	/// <summary>
+	/// Starts the wait for a first frame. The timer runs on the thread pool, so its continuation only posts onto this view's queue:
+	/// the gate belongs to the window's thread. A queue that has stopped means the window is gone, and there is nothing left to show.
+	/// </summary>
+	private void ArmPaintTimeout()
+	{
+		if (FirstPaintTimeoutMs <= 0)
+		{
+			return;
+		}
+
+		_ = Task.Delay(FirstPaintTimeoutMs).ContinueWith(
+			static (_, state) => ((BlazorWebView)state!).ReleasePaintGateOnce(),
+			this,
+			CancellationToken.None,
+			TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default);
+	}
+
+	private void ReleasePaintGateOnce()
+	{
+		if (IsDisposed)
+		{
+			return;
+		}
+
+		_ = _queue.TryPost(() => _compositionHost.ReleasePaintGate());
+	}
+
 	private async Task StartCoreAsync(CancellationToken cancellationToken)
 	{
 		if (HostPage is null)
@@ -431,9 +481,28 @@ public class BlazorWebView : IAsyncDisposable
 		_manager = manager;
 		manager.BrowserProcessFailed += HandleBrowserProcessFailed;
 
-		// The browser has to exist before anything can navigate: a navigation issued to a window with no browser is
-		// dropped rather than queued, and the app would open on a blank page.
-		await manager.InitializeAsync(cancellationToken).ConfigureAwait(true);
+		// Armed here rather than in the host's constructor, so a view that never starts holds nothing back. The gate goes up before
+		// the browser exists: InitializeAsync is what creates it and attaches its render target, and ApplyVisibility writes the
+		// controller as soon as the host has one, so there is no moment of an on-screen browser with no page in it.
+		if (HideUntilFirstPaint)
+		{
+			_compositionHost.BeginPaintGate();
+			ArmPaintTimeout();
+		}
+
+		try
+		{
+			// The browser has to exist before anything can navigate: a navigation issued to a window with no browser is
+			// dropped rather than queued, and the app would open on a blank page.
+			await manager.InitializeAsync(cancellationToken).ConfigureAwait(true);
+		}
+		catch
+		{
+			// A start-up that failed will never paint, so leaving the gate up would hide the browser for good. Only the gate armed
+			// above is undone here; the failure itself still goes to whoever awaited this.
+			_compositionHost.ReleasePaintGate();
+			throw;
+		}
 
 		foreach (var rootComponent in RootComponents)
 		{
