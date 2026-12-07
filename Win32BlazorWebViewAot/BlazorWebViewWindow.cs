@@ -68,6 +68,13 @@ public class BlazorWebViewWindow : Win32Window
 		set => View.Services = value;
 	}
 
+	/// <inheritdoc cref="BlazorWebView.BackgroundColor"/>
+	public WebViewColor? BackgroundColor
+	{
+		get => View.BackgroundColor;
+		set => View.BackgroundColor = value;
+	}
+
 	/// <inheritdoc cref="BlazorWebView.HostPage"/>
 	public string? HostPage
 	{

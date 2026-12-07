@@ -260,6 +260,26 @@ public class BlazorWebView : IAsyncDisposable
 
 	private const int DefaultFirstPaintTimeoutMs = 3000;
 
+	/// <summary>
+	/// The color that fills the window until the page draws itself, and shows through any part of a page that draws
+	/// nothing. Left unset it follows Windows' light or dark app mode: white on a light desktop, RGB(32, 32, 32) on a
+	/// dark one. Naming the color the style sheet will paint makes startup read as one color instead of a flash of
+	/// something else.
+	/// </summary>
+	/// <remarks>
+	/// Set it with the other window properties, before the window first appears — that is when the color is needed:
+	/// <code>
+	/// using var window = new BorderlessBlazorWebViewWindow("Sample") { BackgroundColor = new WebViewColor(13, 21, 36),
+	/// };
+	/// </code>
+	/// Setting it later repaints the background and tells the browser to use that color where a page draws nothing.
+	/// </remarks>
+	public WebViewColor? BackgroundColor
+	{
+		get => _compositionHost.BackgroundColor;
+		set => _compositionHost.BackgroundColor = value;
+	}
+
 	/// <summary><see langword="true"/> while the start-up paint gate holds this view's browser off screen.</summary>
 	internal bool IsPaintGated => _compositionHost.IsPaintGated;
 

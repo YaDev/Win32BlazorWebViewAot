@@ -12,6 +12,7 @@ internal sealed class CompositionWebViewHost : IDisposable
 	private IComObject<ICoreWebView2CompositionController>? _compositionController;
 	private IComObject<ICoreWebView2Controller>? _controller;
 	private IComObject<ICoreWebView2>? _webView;
+	private IComObject<ICoreWebView2Controller2>? _colorableController;
 	private CompositionControllerEvents? _controllerEvents;
 	private CompositionPointerHandler? _pointerHandler;
 	private IComObject<IOleInPlaceActiveObject>? _inPlaceActiveObject;
@@ -32,6 +33,17 @@ internal sealed class CompositionWebViewHost : IDisposable
 		try
 		{
 			window.AttachComposition(this);
+
+			// The backdrop goes in before the window has ever been shown, because that is when it is needed: a window that
+			// appears with nothing composed in it reads as a blank white rectangle until the first real frame arrives. Its
+			// color starts as this user's app-mode color and changes only if the application names one — see BackgroundColor.
+			_systemBackdropColor = StartupBackdrop.SystemDefault;
+			_backdropColor = _systemBackdropColor;
+			_backdropVisual = Target.Compositor.CreateSpriteVisual();
+			_backdropVisual.Brush = Target.Compositor.CreateColorBrush(_backdropColor.ToVisualColor());
+			Target.RootVisual.Children.InsertAtBottom(_backdropVisual);
+
+			SizeClientVisuals(window.ClientRect);
 			Target.Resize(window.ClientRect);
 
 			// A composition-hosted page can only receive a drop because this host registered for it, so it is on by default. Failing
@@ -56,6 +68,25 @@ internal sealed class CompositionWebViewHost : IDisposable
 
 	/// <summary>The composition tree this host renders into.</summary>
 	public CompositionTarget Target { get; }
+
+	/// <summary>
+	/// The color that fills the client area until the page draws itself, and shows through any part of a page that draws
+	/// nothing. Unset follows this user's light or dark app mode: white on a light desktop, RGB(32, 32, 32) on a dark
+	/// one. Naming a color takes effect at once, so an assignment made before the window first appears is carried by its
+	/// very first frame.
+	/// </summary>
+	/// <exception cref="ObjectDisposedException">The host has been disposed.</exception>
+	public WebViewColor? BackgroundColor
+	{
+		get => _namedBackgroundColor;
+		set
+		{
+			ObjectDisposedException.ThrowIf(_isDisposed, this);
+
+			_namedBackgroundColor = value;
+			ApplyBackdropColor();
+		}
+	}
 
 	/// <summary>
 	/// What the constructor's attempt at drop registration drew, or <see langword="null"/> when it succeeded. A later explicit
@@ -172,6 +203,12 @@ internal sealed class CompositionWebViewHost : IDisposable
 			_controller = baseController;
 			_webView = baseController.CoreWebView2 ?? throw new InvalidOperationException("The WebView2 controller has no browser.");
 
+			// The color a document paints where it draws nothing, asked for before anything navigates: a page's very first
+			// frame is its own empty background. A runtime without this interface keeps whatever the page says, and the
+			// backdrop still covers the time before the page draws.
+			_colorableController = baseController.As<ICoreWebView2Controller2>();
+			ApplyBackdropColor();
+
 			_controllerEvents = new CompositionControllerEvents(compositionController);
 			_controllerEvents.CursorChanged += HandleCursorChanged;
 
@@ -193,7 +230,7 @@ internal sealed class CompositionWebViewHost : IDisposable
 			// measured, a controller with IsVisible false produces no frames at all, so hiding it would also hide the very signal that
 			// says the page has painted.
 			_browserVisual = Target.Compositor.CreateSpriteVisual();
-			SizeBrowserVisual(clientRect);
+			SizeClientVisuals(clientRect);
 			compositionController.RootVisualTarget = _browserVisual;
 			UpdateBrowserAttachment();
 
@@ -241,8 +278,8 @@ internal sealed class CompositionWebViewHost : IDisposable
 			return;
 		}
 
-		// A child visual is not sized by its parent, so the browser's visual follows the client area by hand.
-		SizeBrowserVisual(clientRect);
+		// A child visual is not sized by its parent, so these follow the client area by hand.
+		SizeClientVisuals(clientRect);
 
 		Target.Resize(clientRect);
 
@@ -271,6 +308,10 @@ internal sealed class CompositionWebViewHost : IDisposable
 	// visual out of the composition tree until the page reports a painted frame, and ReleasePaintGate puts it in for good. Keeping the
 	// controller visible while gated is what makes the signal reachable: with IsVisible false Chromium produces no frames, so nothing is
 	// ever drawn and nothing ever reports that it has been.
+	private SpriteVisual? _backdropVisual;
+	private WebViewColor? _namedBackgroundColor;
+	private WebViewColor _systemBackdropColor = WebViewColor.White;
+	private WebViewColor _backdropColor = WebViewColor.White;
 	private SpriteVisual? _browserVisual;
 	private bool _browserAttached;
 	private bool _paintGated;
@@ -336,11 +377,40 @@ internal sealed class CompositionWebViewHost : IDisposable
 		}
 	}
 
-	private void SizeBrowserVisual(RECT clientRect)
+	/// <summary>Sizes the two visuals that cover the window: the backdrop and, once it exists, the browser.</summary>
+	private void SizeClientVisuals(RECT clientRect)
 	{
-		if (_browserVisual is { } visual)
+		var size = new System.Numerics.Vector2(clientRect.Width, clientRect.Height);
+
+		if (_backdropVisual is { } backdrop)
 		{
-			visual.Size = new System.Numerics.Vector2(clientRect.Width, clientRect.Height);
+			backdrop.Size = size;
+		}
+
+		if (_browserVisual is { } browser)
+		{
+			browser.Size = size;
+		}
+	}
+
+	/// <summary>
+	/// Repaints the window's background with the color the application named, or with this user's app-mode color when it
+	/// named none, and hands that same color to a browser which already exists so an area a page leaves unpainted
+	/// matches the window. The registry is read once per host (in the constructor), so asking for the color again costs
+	/// nothing.
+	/// </summary>
+	private void ApplyBackdropColor()
+	{
+		_backdropColor = _namedBackgroundColor ?? _systemBackdropColor;
+
+		if (_backdropVisual is { } backdrop)
+		{
+			backdrop.Brush = Target.Compositor.CreateColorBrush(_backdropColor.ToVisualColor());
+		}
+
+		if (_colorableController is { } colorable)
+		{
+			colorable.Object.put_DefaultBackgroundColor(_backdropColor.ToCompositionColor()).ThrowOnError();
 		}
 	}
 
@@ -530,6 +600,22 @@ internal sealed class CompositionWebViewHost : IDisposable
 		// Revoke before closing the browser: a drag still in flight must not be forwarded to a controller that is gone.
 		ReleaseDropTarget();
 		ReleaseBrowser();
+
+		// The backdrop belongs to the window rather than to one browser: it leaves with the host and survives a browser restart.
+		if (Interlocked.Exchange(ref _backdropVisual, null) is { } backdropVisual)
+		{
+			try
+			{
+				Target.RootVisual.Children.Remove(backdropVisual);
+			}
+			catch (Exception)
+			{
+				// The tree may already be gone with the window.
+			}
+
+			backdropVisual.Dispose();
+		}
+
 		Target.Dispose();
 	}
 
@@ -552,6 +638,7 @@ internal sealed class CompositionWebViewHost : IDisposable
 		Interlocked.Exchange(ref _controllerEvents, null)?.Dispose();
 		Interlocked.Exchange(ref _pointerHandler, null);
 		Interlocked.Exchange(ref _inPlaceActiveObject, null)?.Dispose();
+		Interlocked.Exchange(ref _colorableController, null)?.Dispose();
 
 		var compositionController = Interlocked.Exchange(ref _compositionController, null);
 		if (compositionController is not null)

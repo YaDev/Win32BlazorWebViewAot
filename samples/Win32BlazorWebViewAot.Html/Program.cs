@@ -47,6 +47,11 @@ internal static class Program
 		{
 			Services = provider,
 			HostPage = "wwwroot/index.html",
+
+			// The color the page's own style sheet paints (wwwroot/css/app.css: #0d1524). A window appears before that style
+			// sheet has run, and this is what fills it, so startup opens in one color instead of flashing white first. Left
+			// unset it would follow Windows' light or dark app mode.
+			BackgroundColor = new WebViewColor(13, 21, 36),
 			// Sizes are physical pixels — the unit of WindowRect. 1600 × 950 leaves desktop visible on all four sides of a
 			// 1920 × 1080 display, and the minimum is where sizing at the border stops; a size set from code is not stopped.
 			Width = 1600,
