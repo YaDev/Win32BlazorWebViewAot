@@ -234,6 +234,8 @@ internal static partial class Program
 			("91 An unpainted start-up is released by the timeout", (sp, ms) => UnpaintedStartupReleasesOnTimeout(sp, ms)),
 			("92 The app keeps a view hidden after the paint gate releases",
 				(sp, ms) => AppKeepsViewHiddenAfterPaintGate(sp, ms)),
+			("93 An early window is covered by its own backdrop",
+				(sp, ms) => EarlyWindowCarriesItsBackdrop(sp, ms)),
 			// 10b MUST stay last: it completes THIS thread's Win32MessageQueue, which is terminal — every later scenario
 			// would fault its dispatcher work with Win32DispatcherException (observed when 11 ran after it).
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),

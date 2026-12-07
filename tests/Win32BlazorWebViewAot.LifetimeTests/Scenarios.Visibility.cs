@@ -958,6 +958,144 @@ internal static partial class Program
 		}
 	}
 
+	/// <summary>
+	/// Scenario 93: the window is already on screen while its page still has nothing to draw, and the color covering it is one
+	/// the application named. A frame capture proves what a person sees; this keeps that promise where a capture cannot run
+	/// (plan_white_screen.md Task 4). Two readings of the window are new — scenarios 90 to 92 asked only about the
+	/// view and its browser, so a window that never appeared would have passed them. The first reading happens at
+	/// <see cref="BlazorWebView.BlazorWebViewInitialized"/>, when the controller exists and no frame does. What fills
+	/// the client area then is the backdrop, not a page. There is deliberately no timeout, so only the page's own paint
+	/// signal opens it.
+	/// </summary>
+	private static void EarlyWindowCarriesItsBackdrop(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		var backdrop = new WebViewColor(13, 21, 36);
+		var lateBackdrop = new WebViewColor(200, 0, 120);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		(bool Window, bool Gated)? unpainted = null;
+		(WebViewColor? Color, bool Gated)? painted = null;
+		WebViewColor? lateColor = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					// The color is named before the window first appears, which is how a sample sets it.
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests early backdrop")
+					{
+						BackgroundColor = backdrop,
+					};
+					Configure(window.View, services, delay);
+
+					// No timeout: a green run then proves the page's signal opened the gate, not a timer.
+					window.View.FirstPaintTimeoutMs = 0;
+
+					// Nothing has been drawn here. The window should be up; its browser should still be held back.
+					window.View.BlazorWebViewInitialized += (_, _) =>
+						unpainted = (Functions.IsWindowVisible(window.Handle), window.View.IsPaintGated);
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			WaitFor(() => unpainted is not null, TimeSpan.FromSeconds(60), "the window state during start-up to be recorded");
+
+			// An early window and a held-back browser together are what keeps the gap covered instead of empty.
+			if (unpainted != (true, true))
+			{
+				throw new InvalidOperationException(
+					$"An unpainted start-up should show its window with its browser still gated, got window " +
+					$"{unpainted?.Window} and gated {unpainted?.Gated}.");
+			}
+
+			WaitFor(() => BackgroundWorkState.Started >= 1, TimeSpan.FromSeconds(90), "the page of an early window to render");
+
+			if (!queue.TryPost(() => painted = (window!.View.BackgroundColor, window.View.IsPaintGated)))
+			{
+				throw new InvalidOperationException("The loop's queue refused the read, so it could not be tested.");
+			}
+
+			WaitFor(() => painted is not null, TimeSpan.FromSeconds(30), "the painted state to be recorded");
+
+			if (painted?.Color != backdrop)
+			{
+				throw new InvalidOperationException($"The window's background color should reach the view, got {painted?.Color}.");
+			}
+
+			if (painted?.Gated != false)
+			{
+				throw new InvalidOperationException("A rendered page should open the gate its window started behind.");
+			}
+
+			// Changing the color after start-up is allowed: it repaints what was named before the window appeared.
+			if (!queue.TryPost(() => window!.BackgroundColor = lateBackdrop) ||
+				!queue.TryPost(() => lateColor = window.View.BackgroundColor))
+			{
+				throw new InvalidOperationException("The loop's queue refused the second color, so it could not be tested.");
+			}
+
+			WaitFor(() => lateColor is not null, TimeSpan.FromSeconds(30), "the later color to be recorded");
+
+			if (lateColor != lateBackdrop)
+			{
+				throw new InvalidOperationException($"A background color set after start-up should apply, got {lateColor}.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
 	/// <summary>Reads the three answers that describe the paint gate. Always called on the window's own thread: the controller belongs to
 	/// that apartment, so a read from the harness thread would be unsupported rather than proof.</summary>
 	private static (bool App, bool Browser, bool Gated) ReadGateState(BlazorWebView view) =>
