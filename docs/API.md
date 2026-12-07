@@ -218,6 +218,9 @@ one of these.
 | `Window` `Controller` `WebView` `CompositionController` | direct access to the underlying objects; the last three are null until startup completes |
 | `AllowDrop` | default `true`. The registration done during construction is best effort: if it fails, a Warning is logged (`Drag & drop is unavailable on this window; the page still works.`) and the value stays `false` — the page starts either way. An `AllowDrop` assignment made by hand still reports a failure as an exception |
 | `IsVisible` | shows or hides the page; the browser renders only while this is `true` and the window is neither minimized nor hidden, so a resize does not change it |
+| `BackgroundColor` | the color behind the page. It fills the client area while start-up has drawn nothing, and shows through wherever a page paints nothing. Assign a `WebViewColor` before the window first appears — `BackgroundColor = new WebViewColor(13, 21, 36)` — so the color is known when the window is shown. Left `null` (the default), it follows Windows' light or dark app mode: white, or RGB(32, 32, 32). That mode is read once when the view is constructed from `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`, and a value that cannot be read means light. Assigning later repaints what is already on screen, and passes the color to the browser as its own page color |
+| `HideUntilFirstPaint` | default `true`: the browser stays out of the composition tree until its first frame arrives, so the gap at start-up shows `BackgroundColor` rather than an unpainted surface. The window itself still appears when `Run()` is called — only the page is held back, and the browser keeps rendering while held, which is what lets that first frame arrive. Set it to `false` before starting for the behavior of releases up to v1.2. On a window this member sits on the view: `window.View.HideUntilFirstPaint = false` |
+| `FirstPaintTimeoutMs` | default 3000: how long `HideUntilFirstPaint` waits for that first frame before showing the browser anyway, in milliseconds. A page that never paints therefore stops at a timeout rather than staying covered for as long as the window is open. `0` or less removes the limit — then only a first frame or a failed start releases it |
 | `EmbeddedContentAssembly` `EmbeddedContentBaseFolder` | for content that lives in another assembly, e.g. a Razor class library |
 | `CreateFileProvider(contentRootDir)` | overridden to serve content from a different provider entirely |
 | `TryDispatchAsync(Action<IServiceProvider>)` | runs work on the UI thread; returns false once shutdown has started |
@@ -225,10 +228,15 @@ one of these.
 
 Events: `UrlLoading`, `BlazorWebViewInitializing`, `BlazorWebViewInitialized`, `UnhandledException`, `BrowserProcessFailed`.
 
-`BlazorWebViewWindow` and `BorderlessBlazorWebViewWindow` add one member of their own:
+`WebViewColor` names a color for `BackgroundColor`: a `readonly record struct` of four bytes — `R`, `G`, `B`, and `A`
+where the default 255 means opaque. `new WebViewColor(13, 21, 36)` is the usual form, `WebViewColor.White` is provided, and
+`ToString()` returns `#rrggbb`.
+
+`BlazorWebViewWindow` and `BorderlessBlazorWebViewWindow` add two members of their own:
 
 | Member | Notes |
 | --- | --- |
+| `BackgroundColor` | sets [`BlazorWebView.BackgroundColor`](#the-view) on the window's own view, so the start-up color can be named in a window initializer without reaching through `View` |
 | `AutoStartWebView` | default `true`: the page starts when the message loop first runs, so `return window.Run();` is the whole startup. Setting it `false` defers the start to an explicit `StartWebViewAsync()` call. Only these two window types start it automatically; a view placed on a plain `Win32Window` by hand is never started |
 
 ## Event arguments

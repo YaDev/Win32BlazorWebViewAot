@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **A window no longer opens as an empty white rectangle.** A page takes a moment before it draws anything, and that gap
+showed the browser's own white background — about 0.4 seconds of it on a sample window, measured frame by frame. The
+browser is now held out of the composition tree until its first frame arrives, so the gap shows the window's background
+color instead. This changes what a window looks like at start-up; `window.View.HideUntilFirstPaint = false` restores the
+earlier behavior. A page that never paints is released by `FirstPaintTimeoutMs` (default 3000 ms), so nothing stays
+covered for as long as the window is open. See [API.md](API.md#the-view).
+
+### Added
+- **A color for the start-up gap.** `BlazorWebView.BackgroundColor`, and the same property on `BlazorWebViewWindow` and
+`BorderlessBlazorWebViewWindow`, typed as the new `WebViewColor` (`R`, `G`, `B`, `A`). Naming the page's own color means
+start-up never shows a color the application does not use. Left unset, it follows Windows' light or dark app mode — white,
+or RGB(32, 32, 32). The color also goes to the browser, so it shows wherever a page paints nothing.
+See [API.md](API.md#the-view).
+
 ## v1.2.0
 
 ### Breaking changes
