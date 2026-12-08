@@ -242,6 +242,16 @@ internal static partial class Program
 				(sp, ms) => SubclassDecidesTheShowStep(sp, ms)),
 			("95 A hidden window's page still reports its load finished",
 				(sp, ms) => HiddenPageReportsItsLoadFinished(sp, ms)),
+			("96 A hidden window appears when its page finishes loading",
+				(sp, ms) => HiddenWindowAppearsWhenPageLoads(sp, ms)),
+			("97 A wait with no page to load is ended by the timer",
+				(sp, ms) => UnloadedWaitIsEndedByTimer(sp, ms)),
+			("98 An application Show ends the wait and a later Hide stays hidden",
+				(sp, ms) => ApplicationShowEndsTheWait(sp, ms)),
+			("99 A view whose start fails still reveals its window",
+				(sp, ms) => FailedStartStillRevealsWindow(sp, ms)),
+			("100 A navigation that fails still reveals its window",
+				(sp, ms) => FailedNavigationStillRevealsWindow(sp, ms)),
 			("10b Work posted to a closed queue faults instead of hanging", (sp, ms) => WorkOnClosedQueue(sp, ms)),
 		};
 

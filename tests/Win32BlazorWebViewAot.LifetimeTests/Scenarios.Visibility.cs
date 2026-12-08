@@ -1325,6 +1325,531 @@ internal static partial class Program
 	}
 
 	/// <summary>
+	/// Scenario 96: <see cref="BlazorWebViewWindow.HideUntilReady"/> keeps a window off screen until its page has loaded. The timeout is set far
+	/// beyond what a load needs, so only the document's own report can bring the window on screen here. Both readings come from Windows: one taken
+	/// inside the load report, which proves the window was still away when the page finished, and one afterwards, which proves the report moved it.
+	/// </summary>
+	private static void HiddenWindowAppearsWhenPageLoads(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		bool? visibleAtLoad = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests hide until ready")
+					{
+						HideUntilReady = true,
+
+						// Far longer than a load takes, so the navigation always wins here. Scenario 97 covers the timer.
+						ReadyTimeoutMs = 60_000,
+					};
+					Configure(window.View, services, delay);
+
+					// Read on the window's own thread at the moment the page reports itself: what is being proven is that the hold is still on.
+					window.View.NavigationFinished += _ => visibleAtLoad = Functions.IsWindowVisible(window.Handle);
+
+					// The application also asked for a hidden start, which is how a page is normally brought up out of sight.
+					window.Hide();
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			WaitFor(() => visibleAtLoad is not null, TimeSpan.FromSeconds(60), "the page of a waiting window to report its load");
+
+			if (visibleAtLoad != false)
+			{
+				throw new InvalidOperationException(
+					$"A window that waits for its page should still be off screen when that page finishes, got visible {visibleAtLoad}.");
+			}
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			// The report is what moves the window: nothing else was asked to show it.
+			WaitFor(() => Functions.IsWindowVisible(window!.Handle), TimeSpan.FromSeconds(30), "the finished page to reveal its window");
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// Scenario 97: a wait with no page to load is ended by the timer. The view is never started, so nothing can ever report a navigation; the
+	/// window's own timeout is the only thing left that can bring it on screen. A window that waits forever is the failure this path prevents.
+	/// </summary>
+	private static void UnloadedWaitIsEndedByTimer(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		var reports = new List<bool>();
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					// ReadyTimeoutMs keeps its default: five seconds, long enough to read the hidden state and short enough to wait out.
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests ready timeout")
+					{
+						HideUntilReady = true,
+
+						// No start means no browser and no navigation, so no load report can ever arrive.
+						AutoStartWebView = false,
+					};
+					Configure(window.View, services, delay);
+					window.View.NavigationFinished += isSuccess =>
+					{
+						lock (reports)
+						{
+							reports.Add(isSuccess);
+						}
+					};
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			// The handle exists from construction, so the held-back state is readable before the timeout has any chance to run.
+			if (window is null || Functions.IsWindowVisible(window.Handle))
+			{
+				throw new InvalidOperationException("A window waiting for a page it will never load appeared anyway.");
+			}
+
+			WaitFor(() => Functions.IsWindowVisible(window!.Handle), TimeSpan.FromSeconds(30), "the ready timeout to reveal the window");
+
+			lock (reports)
+			{
+				if (reports.Count > 0)
+				{
+					throw new InvalidOperationException($"A view that was never started reported {reports.Count} navigation(s).");
+				}
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// Scenario 98: a show by hand ends the wait, and a later hide stays hidden. The window comes on screen because the application asked, then goes
+	/// away because the application asked again. A load that finishes after that must not contradict the last call — visibility belongs to the
+	/// application once it has taken it.
+	/// </summary>
+	private static void ApplicationShowEndsTheWait(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+		using var loadReported = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests show ends the wait")
+					{
+						HideUntilReady = true,
+
+						// The timer must not be the answer here; only the application's own calls are under test.
+						ReadyTimeoutMs = 60_000,
+					};
+					Configure(window.View, services, delay);
+					window.View.NavigationFinished += _ => loadReported.Set();
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			if (window is null)
+			{
+				throw new InvalidOperationException("The worker never created its window.");
+			}
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			// Taken before the show, which is posted at once so that it lands ahead of the page: a window already revealed by its own load
+			// would leave nothing for the application to take over. A report seen first means the page was simply quicker.
+			if (Functions.IsWindowVisible(window.Handle) && !loadReported.IsSet)
+			{
+				throw new InvalidOperationException("The window appeared on its own while it was still waiting.");
+			}
+
+			_ = queue.TryPost(window.Show);
+			WaitFor(() => Functions.IsWindowVisible(window.Handle), TimeSpan.FromSeconds(30), "the application's Show to reach Windows");
+
+			// Let the load finish while the window is on screen: that report is what must not move visibility again.
+			if (!loadReported.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException("The page never reported its load, so a late report had nothing to contradict.");
+			}
+
+			_ = queue.TryPost(window.Hide);
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (Functions.IsWindowVisible(window.Handle))
+			{
+				throw new InvalidOperationException("The application hid the window and it came back.");
+			}
+
+			// A second look after everything has settled: a reveal that was still queued would land by now.
+			Pump.For(TimeSpan.FromSeconds(5));
+
+			if (Functions.IsWindowVisible(window.Handle))
+			{
+				throw new InvalidOperationException("A finished load re-showed a window the application had hidden.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// Scenario 99: a view whose start fails still reveals its window. The host page does not exist, so the failure lands before a browser is built
+	/// and no navigation can ever report anything. A window that stayed away would hide the very error state an application needs to show.
+	/// </summary>
+	private static void FailedStartStillRevealsWindow(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		bool? visibleAtFailure = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests failed start")
+					{
+						HideUntilReady = true,
+
+						// Only the failed start can end this wait.
+						ReadyTimeoutMs = 60_000,
+					};
+					Configure(window.View, services, delay);
+
+					window.View.StartFailed += () => visibleAtFailure = Functions.IsWindowVisible(window.Handle);
+
+					// Set after Configure, which points every view at a page that is really there.
+					window.HostPage = @"wwwroot\this-page-does-not-exist.html";
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			WaitFor(() => Functions.IsWindowVisible(window!.Handle), TimeSpan.FromSeconds(60), "a failed start to reveal its window");
+
+			if (visibleAtFailure != false)
+			{
+				throw new InvalidOperationException(
+					$"The report of a failed start should arrive while the window is still off screen, got visible {visibleAtFailure}.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		// The missing host page is reported to the view like any other start failure, and this scenario wants exactly that one.
+		AcknowledgeExpectedReports(@"this-page-does-not-exist");
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// Scenario 100: a navigation that fails still reveals its window. The page the application would load is cancelled, so the only navigation that
+	/// can finish is one this scenario starts to an address no name server will resolve. Success is not part of the signal — a page that failed is
+	/// still better than no window at all.
+	/// </summary>
+	private static void FailedNavigationStillRevealsWindow(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+		using var browserReady = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		bool? visibleAtFailure = null;
+		var reports = new List<bool>();
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests failed navigation")
+					{
+						HideUntilReady = true,
+
+						// Only the failing navigation can end this wait.
+						ReadyTimeoutMs = 60_000,
+					};
+					Configure(window.View, services, delay);
+
+					// Two decisions here. The application's own page is held back, so no successful load can be what reveals the window. Everything
+					// else — which is only the address posted below — stays inside the WebView: an outside origin is handed to the operating system's
+					// browser by default, and that would open a browser window instead of failing here.
+					window.View.UrlLoading += (_, e) =>
+					{
+						e.UrlLoadingStrategy = e.Url.AbsoluteUri.Contains("index.html", StringComparison.Ordinal)
+							? UrlLoadingStrategy.Hide
+							: UrlLoadingStrategy.OpenInWebView;
+					};
+
+					window.View.NavigationFinished += isSuccess =>
+					{
+						lock (reports)
+						{
+							reports.Add(isSuccess);
+						}
+
+						visibleAtFailure ??= Functions.IsWindowVisible(window.Handle);
+					};
+					window.View.BlazorWebViewInitialized += (_, _) => browserReady.Set();
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			if (!browserReady.Wait(TimeSpan.FromSeconds(90)))
+			{
+				throw new InvalidOperationException("The browser was never initialized, so nothing could be navigated.");
+			}
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			// A reserved top-level domain fails at name resolution, which needs no network and no server of its own.
+			_ = queue.TryPost(() => _ = window!.View.WebView?.Navigate("https://this-host-does-not-exist.invalid/", throwOnError: false));
+
+			WaitFor(() => Functions.IsWindowVisible(window!.Handle), TimeSpan.FromSeconds(60), "a failed navigation to reveal its window");
+
+			if (visibleAtFailure != false)
+			{
+				throw new InvalidOperationException(
+					$"A failing navigation should report while the window is still off screen, got visible {visibleAtFailure}.");
+			}
+
+			lock (reports)
+			{
+				if (reports.Any(static ok => ok))
+				{
+					throw new InvalidOperationException("A successful load reported, so the reveal proves nothing about a failed one.");
+				}
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
 	/// A window that refuses the show step and records what it was asked. The two readings are published under a lock because
 	/// the harness reads
 	/// them from its own thread while the window's thread writes them.
