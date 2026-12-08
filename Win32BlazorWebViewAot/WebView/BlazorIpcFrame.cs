@@ -25,70 +25,85 @@ namespace Win32BlazorWebViewAot;
 /// </summary>
 internal static class BlazorIpcFrame
 {
-	/// <summary>
-	/// Mirrors the private constant <c>IpcCommon._ipcMessagePrefix</c>. Every message on the channel — in both directions —
-	/// is this prefix followed by a JSON array.
-	/// </summary>
-	public const string MessagePrefix = "__bwv:";
+    /// <summary>
+    /// Mirrors the private constant <c>IpcCommon._ipcMessagePrefix</c>. Every message on the channel — in both directions —
+    /// is this prefix followed by a JSON array.
+    /// </summary>
+    public const string MessagePrefix = "__bwv:";
 
-	/// <summary>
-	/// Mirrors <c>IpcCommon.OutgoingMessageType.BeginInvokeJS</c>: the message where .NET asks JavaScript for a value, which is
-	/// what this library watches going out to know a call is in flight.
-	/// </summary>
-	public const string BeginInvokeJsType = "BeginInvokeJS";
+    /// <summary>
+    /// Mirrors <c>IpcCommon.OutgoingMessageType.BeginInvokeJS</c>: the message where .NET asks JavaScript for a value, which is
+    /// what this library watches going out to know a call is in flight.
+    /// </summary>
+    public const string BeginInvokeJsType = "BeginInvokeJS";
 
-	/// <summary>
-	/// Mirrors <c>IpcCommon.IncomingMessageType.EndInvokeJS</c>: the message where JavaScript answers a call it was given.
-	/// </summary>
-	public const string EndInvokeJsType = "EndInvokeJS";
+    /// <summary>
+    /// Mirrors <c>IpcCommon.IncomingMessageType.EndInvokeJS</c>: the message where JavaScript answers a call it was given.
+    /// </summary>
+    public const string EndInvokeJsType = "EndInvokeJS";
 
-	/// <summary>
-	/// Builds the frame that answers an outstanding call into JavaScript, as though the page had sent it:
-	/// <c>__bwv:["EndInvokeJS",&lt;callId&gt;,false,"&lt;payload&gt;"]</c>. The last element is itself a JSON string —
-	/// <c>[&lt;callId&gt;,false,"&lt;resultOrException&gt;"]</c> — because that is what
-	/// <c>IpcReceiver.EndInvokeJS</c> hands to <c>Microsoft.JSInterop.Infrastructure.DotNetDispatcher.EndInvokeJS</c>, which
-	/// parses it into the call id, a success flag, and either the result or the exception text.
-	/// </summary>
-	/// <param name="callId">The id the call was made with, as it appeared in the outgoing frame.</param>
-	/// <param name="resultOrException">Plain text describing why the call failed; it is escaped, so quotes are safe.</param>
-	public static string CreateEndInvokeJs(long callId, string resultOrException)
-	{
-		var id = callId.ToString(CultureInfo.InvariantCulture);
+    /// <summary>
+    /// Builds the frame that answers an outstanding call into JavaScript, as though the page had sent it:
+    /// <c>__bwv:["EndInvokeJS",&lt;callId&gt;,false,"&lt;payload&gt;"]</c>. The last element is itself a JSON string —
+    /// <c>[&lt;callId&gt;,false,"&lt;resultOrException&gt;"]</c> — because that is what
+    /// <c>IpcReceiver.EndInvokeJS</c> hands to <c>Microsoft.JSInterop.Infrastructure.DotNetDispatcher.EndInvokeJS</c>, which
+    /// parses it into the call id, a success flag, and either the result or the exception text.
+    /// </summary>
+    /// <param name="callId">The id the call was made with, as it appeared in the outgoing frame.</param>
+    /// <param name="resultOrException">Plain text describing why the call failed; it is escaped, so quotes are safe.</param>
+    public static string CreateEndInvokeJs(long callId, string resultOrException)
+    {
+        var id = callId.ToString(CultureInfo.InvariantCulture);
 
-		// The payload DotNetDispatcher.EndInvokeJS expects from the page: [callId, wasSuccessful, resultOrException].
-		// JsonEncodedText escapes a value but does not quote it, so the quotes around the text are written here.
-		var invocationResult = string.Concat("[", id, ",false,\"", JsonEncodedText.Encode(resultOrException).ToString(), "\"]");
+        // The payload DotNetDispatcher.EndInvokeJS expects from the page: [callId, wasSuccessful, resultOrException].
+        // JsonEncodedText escapes a value but does not quote it, so the quotes around the text are written here.
+        var invocationResult = string.Concat(
+            "[",
+            id,
+            ",false,\"",
+            JsonEncodedText.Encode(resultOrException).ToString(),
+            "\"]"
+        );
 
-		// The framed message as blazor.webview.js would send it: type name first, then the transport's own envelope.
-		// JsonEncodedText escapes the payload without reflection, so this stays NativeAOT-safe.
-		return string.Concat(MessagePrefix, "[\"", EndInvokeJsType, "\",", id, ",false,\"", JsonEncodedText.Encode(invocationResult).ToString(), "\"]");
-	}
+        // The framed message as blazor.webview.js would send it: type name first, then the transport's own envelope.
+        // JsonEncodedText escapes the payload without reflection, so this stays NativeAOT-safe.
+        return string.Concat(
+            MessagePrefix,
+            "[\"",
+            EndInvokeJsType,
+            "\",",
+            id,
+            ",false,\"",
+            JsonEncodedText.Encode(invocationResult).ToString(),
+            "\"]"
+        );
+    }
 
-	/// <summary>
-	/// Reads the call id from a framed message shaped like <c>__bwv:["TypeName",123,...</c>. Hand-rolled because a full JSON
-	/// parse of every frame — most of which are render batches — would cost more than tracking is worth. Only the leading
-	/// digits after the type name are read, so an unexpected shape simply reports no id instead of throwing.
-	/// </summary>
-	/// <param name="message">The framed message, exactly as it crossed the channel.</param>
-	/// <param name="typeName">One of <see cref="BeginInvokeJsType"/> or <see cref="EndInvokeJsType"/>.</param>
-	/// <param name="callId">The id on success; zero otherwise.</param>
-	public static bool TryReadCallId(string message, string typeName, out long callId)
-	{
-		var prefix = string.Concat(MessagePrefix, "[\"", typeName, "\",");
-		if (!message.StartsWith(prefix, StringComparison.Ordinal))
-		{
-			callId = 0;
-			return false;
-		}
+    /// <summary>
+    /// Reads the call id from a framed message shaped like <c>__bwv:["TypeName",123,...</c>. Hand-rolled because a full JSON
+    /// parse of every frame — most of which are render batches — would cost more than tracking is worth. Only the leading
+    /// digits after the type name are read, so an unexpected shape simply reports no id instead of throwing.
+    /// </summary>
+    /// <param name="message">The framed message, exactly as it crossed the channel.</param>
+    /// <param name="typeName">One of <see cref="BeginInvokeJsType"/> or <see cref="EndInvokeJsType"/>.</param>
+    /// <param name="callId">The id on success; zero otherwise.</param>
+    public static bool TryReadCallId(string message, string typeName, out long callId)
+    {
+        var prefix = string.Concat(MessagePrefix, "[\"", typeName, "\",");
+        if (!message.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            callId = 0;
+            return false;
+        }
 
-		var start = prefix.Length;
-		var end = start;
-		while (end < message.Length && char.IsAsciiDigit(message[end]))
-		{
-			end++;
-		}
+        var start = prefix.Length;
+        var end = start;
+        while (end < message.Length && char.IsAsciiDigit(message[end]))
+        {
+            end++;
+        }
 
-		callId = 0;
-		return end > start && long.TryParse(message.AsSpan(start, end - start), out callId);
-	}
+        callId = 0;
+        return end > start && long.TryParse(message.AsSpan(start, end - start), out callId);
+    }
 }

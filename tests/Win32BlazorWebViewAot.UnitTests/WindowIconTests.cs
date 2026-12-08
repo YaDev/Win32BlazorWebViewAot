@@ -13,61 +13,75 @@ namespace Win32BlazorWebViewAot.UnitTests;
 /// </summary>
 public sealed class WindowIconTests
 {
-	private static string Asset(string name) =>
-		Path.Combine(Path.GetDirectoryName(typeof(WindowIconTests).Assembly.Location)!, "assets", name);
+    private static string Asset(string name) =>
+        Path.Combine(
+            Path.GetDirectoryName(typeof(WindowIconTests).Assembly.Location)!,
+            "assets",
+            name
+        );
 
-	[Fact]
-	public void FromBytes_ValidContainer_ProducesIconHandles()
-	{
-		using var icon = WindowIcon.FromBytes(File.ReadAllBytes(Asset("sample.ico")));
+    [Fact]
+    public void FromBytes_ValidContainer_ProducesIconHandles()
+    {
+        using var icon = WindowIcon.FromBytes(File.ReadAllBytes(Asset("sample.ico")));
 
-		var handle = icon.CreateHicon(32, 32);
+        var handle = icon.CreateHicon(32, 32);
 
-		Assert.NotEqual(nint.Zero, handle);
-		DestroyIcon(handle);
-	}
+        Assert.NotEqual(nint.Zero, handle);
+        DestroyIcon(handle);
+    }
 
-	[Fact]
-	public void FromBytes_TooShort_Throws()
-	{
-		var ex = Assert.Throws<InvalidDataException>(() => WindowIcon.FromBytes(IcoFixtures.TruncatedHeader()));
+    [Fact]
+    public void FromBytes_TooShort_Throws()
+    {
+        var ex = Assert.Throws<InvalidDataException>(() =>
+            WindowIcon.FromBytes(IcoFixtures.TruncatedHeader())
+        );
 
-		Assert.Contains("Too short", ex.Message, StringComparison.Ordinal);
-	}
+        Assert.Contains("Too short", ex.Message, StringComparison.Ordinal);
+    }
 
-	[Fact]
-	public void FromBytes_WrongContainerType_Throws()
-	{
-		var ex = Assert.Throws<InvalidDataException>(() => WindowIcon.FromBytes(IcoFixtures.CursorContainer()));
+    [Fact]
+    public void FromBytes_WrongContainerType_Throws()
+    {
+        var ex = Assert.Throws<InvalidDataException>(() =>
+            WindowIcon.FromBytes(IcoFixtures.CursorContainer())
+        );
 
-		Assert.Contains("reserved=0, type=1", ex.Message, StringComparison.Ordinal);
-	}
+        Assert.Contains("reserved=0, type=1", ex.Message, StringComparison.Ordinal);
+    }
 
-	[Fact]
-	public void FromBytes_EntryPointsOutsideFile_Throws()
-	{
-		var ex = Assert.Throws<InvalidDataException>(() => WindowIcon.FromBytes(IcoFixtures.EntryPointsOutsideFile()));
+    [Fact]
+    public void FromBytes_EntryPointsOutsideFile_Throws()
+    {
+        var ex = Assert.Throws<InvalidDataException>(() =>
+            WindowIcon.FromBytes(IcoFixtures.EntryPointsOutsideFile())
+        );
 
-		Assert.Contains("points outside the file", ex.Message, StringComparison.Ordinal);
-	}
+        Assert.Contains("points outside the file", ex.Message, StringComparison.Ordinal);
+    }
 
-	[Fact]
-	public void FromFile_SvgPath_ExplainsTheFix()
-	{
-		// The extension is recognised before the file is opened, so this needs no real drawing on disk.
-		var ex = Assert.Throws<InvalidDataException>(() => WindowIcon.FromFile("assets/drawing.svg"));
+    [Fact]
+    public void FromFile_SvgPath_ExplainsTheFix()
+    {
+        // The extension is recognised before the file is opened, so this needs no real drawing on disk.
+        var ex = Assert.Throws<InvalidDataException>(() =>
+            WindowIcon.FromFile("assets/drawing.svg")
+        );
 
-		Assert.Contains("export it to .ico", ex.Message, StringComparison.Ordinal);
-	}
+        Assert.Contains("export it to .ico", ex.Message, StringComparison.Ordinal);
+    }
 
-	[Fact]
-	public void FromFile_MissingFile_Throws()
-	{
-		var ex = Assert.Throws<FileNotFoundException>(() => WindowIcon.FromFile(Asset("absent.ico")));
+    [Fact]
+    public void FromFile_MissingFile_Throws()
+    {
+        var ex = Assert.Throws<FileNotFoundException>(() =>
+            WindowIcon.FromFile(Asset("absent.ico"))
+        );
 
-		Assert.Contains("absent.ico", ex.Message, StringComparison.Ordinal);
-	}
+        Assert.Contains("absent.ico", ex.Message, StringComparison.Ordinal);
+    }
 
-	[DllImport("user32.dll")]
-	private static extern bool DestroyIcon(IntPtr handle);
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr handle);
 }

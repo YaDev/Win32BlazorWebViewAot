@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <!--
     A React application in a borderless window. Vite bundles WebApp/ (TypeScript + JSX) into wwwroot/, and the .NET side is the
     same host as every other sample: no Razor, no components, no server. The page draws its own title bar and drives the native
@@ -43,7 +42,12 @@
 
   <!-- WebApp sources stay visible in the IDE without joining the build. -->
   <ItemGroup>
-    <None Include="WebApp\**" Exclude="WebApp\node_modules\**;WebApp\.install-stamp;WebApp\package-lock.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+    <None
+      Include="WebApp\**"
+      Exclude="WebApp\node_modules\**;WebApp\.install-stamp;WebApp\package-lock.json"
+      CopyToOutputDirectory="Never"
+      CopyToPublishDirectory="Never"
+    />
 
     <!--
       The page's source is an input to the build even though no compiler here reads it: edit a component and F5 has to relaunch
@@ -51,7 +55,10 @@
       before any target body — items added from inside a target are too late to be seen by it.
     -->
     <UpToDateCheckInput Include="$(WebAppDirectory)src\**" Set="webapp" />
-    <UpToDateCheckInput Include="$(WebAppDirectory)index.html;$(WebAppDirectory)vite.config.ts;$(WebAppDirectory)tsconfig.json" Set="webapp" />
+    <UpToDateCheckInput
+      Include="$(WebAppDirectory)index.html;$(WebAppDirectory)vite.config.ts;$(WebAppDirectory)tsconfig.json"
+      Set="webapp"
+    />
   </ItemGroup>
 
   <!--
@@ -72,11 +79,17 @@
     when a source file is newer than its. Without that, every F5 would rebuild the page.
   -->
 
-  <Target Name="NpmInstall" BeforeTargets="NpmBuild"
-          Condition="'$(SkipWebAppBuild)' != 'true'"
-          Inputs="$(WebAppDirectory)package-lock.json"
-          Outputs="$(WebAppDirectory).install-stamp">
-    <Message Importance="High" Text="React sample: npm install (package-lock.json is newer than the stamp)." />
+  <Target
+    Name="NpmInstall"
+    BeforeTargets="NpmBuild"
+    Condition="'$(SkipWebAppBuild)' != 'true'"
+    Inputs="$(WebAppDirectory)package-lock.json"
+    Outputs="$(WebAppDirectory).install-stamp"
+  >
+    <Message
+      Importance="High"
+      Text="React sample: npm install (package-lock.json is newer than the stamp)."
+    />
     <Exec Command="npm install" WorkingDirectory="$(WebAppDirectory)" />
     <Touch Files="$(WebAppDirectory).install-stamp" AlwaysCreate="true" />
   </Target>
@@ -87,11 +100,18 @@
     build regenerate it. A separate stamp would have had to live inside wwwroot to get that behaviour, and everything in that folder
     ships: the library's embed target globs it whole, so a bookkeeping file would end up as a resource served at /.vite-stamp.
   -->
-  <Target Name="NpmBuild" BeforeTargets="PrepareForBuild" DependsOnTargets="NpmInstall"
-          Condition="'$(SkipWebAppBuild)' != 'true'"
-          Inputs="@(UpToDateCheckInput)"
-          Outputs="$(SiteDirectory)\index.html">
-    <Message Importance="High" Text="React sample: npm run build (WebApp is newer than $(SiteDirectory))." />
+  <Target
+    Name="NpmBuild"
+    BeforeTargets="PrepareForBuild"
+    DependsOnTargets="NpmInstall"
+    Condition="'$(SkipWebAppBuild)' != 'true'"
+    Inputs="@(UpToDateCheckInput)"
+    Outputs="$(SiteDirectory)\index.html"
+  >
+    <Message
+      Importance="High"
+      Text="React sample: npm run build (WebApp is newer than $(SiteDirectory))."
+    />
     <Exec Command="npm run build" WorkingDirectory="$(WebAppDirectory)" />
   </Target>
 
@@ -105,10 +125,11 @@
       <Content Include="$(SiteDirectory)\**\*" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
-    <Warning Condition="!Exists('$(SiteDirectory)')"
-             Text="React sample: $(SiteDirectory) does not exist, so the window will open empty. Run npm install and npm run build in $(WebAppDirectory), or build without /p:SkipWebAppBuild=true." />
+    <Warning
+      Condition="!Exists('$(SiteDirectory)')"
+      Text="React sample: $(SiteDirectory) does not exist, so the window will open empty. Run npm install and npm run build in $(WebAppDirectory), or build without /p:SkipWebAppBuild=true."
+    />
   </Target>
 
   <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />
-
 </Project>

@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
-
   <!--
     A package reference would import these build files automatically; a ProjectReference does not. They carry the
     trimming/AOT defaults (reflection-based JSON for Blazor IPC, partial trim mode) that an AOT publish needs — without
@@ -61,5 +60,4 @@
   </ItemGroup>
 
   <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />
-
 </Project>

@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
-
   <!--
     Razor components shared by the lifetime scenarios. They live apart from the runner so a host can drive
     the same component behaviour through any window type, and so the component assembly stays free of Win32 references.
@@ -15,5 +14,4 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" />
   </ItemGroup>
-
 </Project>

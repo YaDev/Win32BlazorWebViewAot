@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <!--
     The same plain HTML + JS application as Win32BlazorWebViewAot.HtmlSample, but with the window's OWN title bar: it uses the
     default BlazorWebViewWindow, so Windows draws the caption and the page has no drag region and no min/max/close
@@ -35,5 +34,4 @@
   </ItemGroup>
 
   <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />
-
 </Project>

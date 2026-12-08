@@ -6,11 +6,11 @@ namespace Win32BlazorWebViewAot;
 /// <param name="isActive">The window just became active; false when it lost activation.</param>
 public sealed class WindowActivatedEventArgs(bool isActive) : EventArgs
 {
-	/// <summary>True while this window is the one receiving keyboard input.</summary>
-	public bool IsActive { get; } = isActive;
+    /// <summary>True while this window is the one receiving keyboard input.</summary>
+    public bool IsActive { get; } = isActive;
 
-	/// <inheritdoc />
-	public override string ToString() => IsActive ? "active" : "inactive";
+    /// <inheritdoc />
+    public override string ToString() => IsActive ? "active" : "inactive";
 }
 
 /// <summary>
@@ -20,22 +20,28 @@ public sealed class WindowActivatedEventArgs(bool isActive) : EventArgs
 /// <param name="isMaximized">The window fills the monitor work area.</param>
 /// <param name="clientWidth">New client width in physical pixels.</param>
 /// <param name="clientHeight">New client height in physical pixels.</param>
-public sealed class WindowSizeChangedEventArgs(bool isMinimized, bool isMaximized, int clientWidth, int clientHeight) : EventArgs
+public sealed class WindowSizeChangedEventArgs(
+    bool isMinimized,
+    bool isMaximized,
+    int clientWidth,
+    int clientHeight
+) : EventArgs
 {
-	/// <summary>The window is minimized.</summary>
-	public bool IsMinimized { get; } = isMinimized;
+    /// <summary>The window is minimized.</summary>
+    public bool IsMinimized { get; } = isMinimized;
 
-	/// <summary>The window is maximized.</summary>
-	public bool IsMaximized { get; } = isMaximized;
+    /// <summary>The window is maximized.</summary>
+    public bool IsMaximized { get; } = isMaximized;
 
-	/// <summary>New client width in physical pixels.</summary>
-	public int ClientWidth { get; } = clientWidth;
+    /// <summary>New client width in physical pixels.</summary>
+    public int ClientWidth { get; } = clientWidth;
 
-	/// <summary>New client height in physical pixels.</summary>
-	public int ClientHeight { get; } = clientHeight;
+    /// <summary>New client height in physical pixels.</summary>
+    public int ClientHeight { get; } = clientHeight;
 
-	/// <inheritdoc />
-	public override string ToString() => $"{ClientWidth}x{ClientHeight} (minimized: {IsMinimized}, maximized: {IsMaximized})";
+    /// <inheritdoc />
+    public override string ToString() =>
+        $"{ClientWidth}x{ClientHeight} (minimized: {IsMinimized}, maximized: {IsMaximized})";
 }
 
 /// <summary>
@@ -49,14 +55,17 @@ public sealed class WindowSizeChangedEventArgs(bool isMinimized, bool isMaximize
 /// </remarks>
 public sealed class WindowStateChangedEventArgs(bool isMaximized, bool isMinimized) : EventArgs
 {
-	/// <summary>The window is maximized.</summary>
-	public bool IsMaximized { get; } = isMaximized;
+    /// <summary>The window is maximized.</summary>
+    public bool IsMaximized { get; } = isMaximized;
 
-	/// <summary>The window is minimized.</summary>
-	public bool IsMinimized { get; } = isMinimized;
+    /// <summary>The window is minimized.</summary>
+    public bool IsMinimized { get; } = isMinimized;
 
-	/// <inheritdoc />
-	public override string ToString() => IsMaximized ? "maximized" : IsMinimized ? "minimized" : "normal";
+    /// <inheritdoc />
+    public override string ToString() =>
+        IsMaximized ? "maximized"
+        : IsMinimized ? "minimized"
+        : "normal";
 }
 
 /// <summary>
@@ -70,12 +79,13 @@ public sealed class WindowStateChangedEventArgs(bool isMaximized, bool isMinimiz
 /// </remarks>
 public sealed class WindowDpiChangedEventArgs(uint dpi, RECT suggestedBounds) : EventArgs
 {
-	/// <summary>New dots per inch; 96 at 100 % scale.</summary>
-	public uint Dpi { get; } = dpi;
+    /// <summary>New dots per inch; 96 at 100 % scale.</summary>
+    public uint Dpi { get; } = dpi;
 
-	/// <summary>Window bounds in screen coordinates, scaled for <see cref="Dpi"/>.</summary>
-	public RECT SuggestedBounds { get; } = suggestedBounds;
+    /// <summary>Window bounds in screen coordinates, scaled for <see cref="Dpi"/>.</summary>
+    public RECT SuggestedBounds { get; } = suggestedBounds;
 
-	/// <inheritdoc />
-	public override string ToString() => $"{Dpi} dpi ({SuggestedBounds.Width}x{SuggestedBounds.Height})";
+    /// <inheritdoc />
+    public override string ToString() =>
+        $"{Dpi} dpi ({SuggestedBounds.Width}x{SuggestedBounds.Height})";
 }

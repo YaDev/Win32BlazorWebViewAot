@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <!--
     A plain HTML + JS application: no Razor, no components. The window is still a Win32BlazorWebViewAot host — the
     browser renders wwwroot/index.html and talks to .NET through chrome.webview.postMessage — which proves the host is
@@ -35,5 +34,4 @@
   </ItemGroup>
 
   <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />
-
 </Project>

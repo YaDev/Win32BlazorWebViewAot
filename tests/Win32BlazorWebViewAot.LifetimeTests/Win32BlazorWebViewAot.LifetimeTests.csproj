@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
-
   <!--
     The lifetime harness asks for: real windows, real WebView2, the ten shutdown scenarios, run
     both under the JIT and as a Native AOT executable. Exit code 0 means every scenario passed.
@@ -54,5 +53,4 @@
   </ItemGroup>
 
   <Import Project="..\..\Win32BlazorWebViewAot\build\Win32BlazorWebViewAot.targets" />
-
 </Project>

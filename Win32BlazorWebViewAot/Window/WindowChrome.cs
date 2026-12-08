@@ -13,16 +13,16 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 internal enum WindowChrome
 {
-	/// <summary>
-	/// The page owns the whole window: <c>WM_NCCALCSIZE</c> reports client == window, DWM is told the frame is client
-	/// area, and hit-testing claims only a thin resize band. Anything resembling a title bar is drawn in HTML.
-	/// </summary>
-	Borderless,
+    /// <summary>
+    /// The page owns the whole window: <c>WM_NCCALCSIZE</c> reports client == window, DWM is told the frame is client
+    /// area, and hit-testing claims only a thin resize band. Anything resembling a title bar is drawn in HTML.
+    /// </summary>
+    Borderless,
 
-	/// <summary>
-	/// Windows owns the caption and frame: non-client messages go to <c>DefWindowProcW</c>, so caption drag, snap
-	/// layouts, min/max/close and the system menu are the OS's own. The composition visual fills the client area left
-	/// below the caption.
-	/// </summary>
-	TitleBar,
+    /// <summary>
+    /// Windows owns the caption and frame: non-client messages go to <c>DefWindowProcW</c>, so caption drag, snap
+    /// layouts, min/max/close and the system menu are the OS's own. The composition visual fills the client area left
+    /// below the caption.
+    /// </summary>
+    TitleBar,
 }

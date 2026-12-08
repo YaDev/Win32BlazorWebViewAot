@@ -20,20 +20,44 @@
   <Application>
     <Assembly Name="System.Text.Json">
       <!-- IpcCommon.TryDeserialize: an incoming IPC frame is a JsonElement[]. -->
-      <Type Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[System.Text.Json.JsonElement[],System.Text.Json],[System.Text.Json.JsonElement,System.Text.Json]]" Dynamic="Required All" />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[System.Text.Json.JsonElement[],System.Text.Json],[System.Text.Json.JsonElement,System.Text.Json]]"
+        Dynamic="Required All"
+      />
 
       <!-- IpcCommon.Serialize: an outgoing IPC payload is an IEnumerable<object>. -->
-      <Type Name="System.Text.Json.Serialization.Converters.IEnumerableOfTConverter`2[[System.Collections.Generic.IEnumerable`1[[System.Object,System.Private.CoreLib]],System.Private.CoreLib],[System.Object,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.IEnumerableOfTConverter`2[[System.Collections.Generic.IEnumerable`1[[System.Object,System.Private.CoreLib]],System.Private.CoreLib],[System.Object,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
 
       <!-- JSRuntime.InvokeAsync and the WebRenderer pass argument lists as object[]. -->
-      <Type Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[System.Object[],System.Private.CoreLib],[System.Object,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[System.Object[],System.Private.CoreLib],[System.Object,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
 
       <!-- Enums that travel inside IPC and JS interop frames. -->
-      <Type Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.JSInterop.JSCallResultType,Microsoft.JSInterop]]" Dynamic="Required All" />
-      <Type Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.JSInterop.Infrastructure.JSCallType,Microsoft.JSInterop]]" Dynamic="Required All" />
-      <Type Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.AspNetCore.Components.WebRendererId,Microsoft.AspNetCore.Components.WebView]]" Dynamic="Required All" />
-      <Type Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.AspNetCore.Components.WebView.IpcCommon+IncomingMessageType,Microsoft.AspNetCore.Components.WebView]]" Dynamic="Required All" />
-      <Type Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.AspNetCore.Components.WebView.IpcCommon+OutgoingMessageType,Microsoft.AspNetCore.Components.WebView]]" Dynamic="Required All" />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.JSInterop.JSCallResultType,Microsoft.JSInterop]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.JSInterop.Infrastructure.JSCallType,Microsoft.JSInterop]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.AspNetCore.Components.WebRendererId,Microsoft.AspNetCore.Components.WebView]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.AspNetCore.Components.WebView.IpcCommon+IncomingMessageType,Microsoft.AspNetCore.Components.WebView]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="System.Text.Json.Serialization.Converters.EnumConverter`1[[Microsoft.AspNetCore.Components.WebView.IpcCommon+OutgoingMessageType,Microsoft.AspNetCore.Components.WebView]]"
+        Dynamic="Required All"
+      />
     </Assembly>
 
     <Assembly Name="Microsoft.JSInterop">
@@ -45,24 +69,78 @@
         is most likely to await; an application awaiting some other value type roots its own:
         [DynamicDependency(DynamicallyAccessedMemberTypes.All, "Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[My.Type,My.Assembly]]", "Microsoft.JSInterop")].
       -->
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Boolean,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Byte,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.SByte,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Int16,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.UInt16,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Int32,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.UInt32,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Int64,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.UInt64,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Single,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Double,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Decimal,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Char,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.DateTime,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.DateTimeOffset,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Guid,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.String,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Object,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Boolean,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Byte,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.SByte,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Int16,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.UInt16,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Int32,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.UInt32,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Int64,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.UInt64,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Single,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Double,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Decimal,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Char,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.DateTime,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.DateTimeOffset,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Guid,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.String,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TcsResultSetter`1[[System.Object,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
 
       <!--
         The other direction, and the half that was missing: a call that STARTS in JavaScript. After invoking a
@@ -79,28 +157,94 @@
         itself:
         [DynamicDependency(DynamicallyAccessedMemberTypes.All, "Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[My.Value.Type,My.Assembly]]", "Microsoft.JSInterop")].
       -->
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Boolean,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Byte,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.SByte,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int16,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt16,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int32,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt32,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int64,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt64,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Single,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Double,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Decimal,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Char,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.DateTime,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.DateTimeOffset,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Guid,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Int32,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Int64,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Boolean,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.DateTime,System.Private.CoreLib]],System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.String,System.Private.CoreLib]]" Dynamic="Required All" />
-      <Type Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Object,System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Boolean,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Byte,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.SByte,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int16,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt16,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int32,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt32,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Int64,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.UInt64,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Single,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Double,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Decimal,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Char,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.DateTime,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.DateTimeOffset,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Guid,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Int32,System.Private.CoreLib]],System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Int64,System.Private.CoreLib]],System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.Boolean,System.Private.CoreLib]],System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Nullable`1[[System.DateTime,System.Private.CoreLib]],System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.String,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
+      <Type
+        Name="Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[System.Object,System.Private.CoreLib]]"
+        Dynamic="Required All"
+      />
     </Assembly>
   </Application>
 </Directives>

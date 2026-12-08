@@ -7,5 +7,5 @@ namespace LifetimeTests.Components;
 /// </summary>
 public static class WindowDragHook
 {
-	public static volatile Action? BeginDrag;
+    public static volatile Action? BeginDrag;
 }

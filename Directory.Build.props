@@ -1,5 +1,4 @@
 <Project>
-
   <!--
     Defaults shared by every project in this repository: the library, its four samples, and its two test projects.
 
@@ -24,5 +23,4 @@
          `dotnet pack` output. -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>
-
 </Project>

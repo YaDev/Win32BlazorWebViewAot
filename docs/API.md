@@ -64,6 +64,30 @@ using var splash = new Win32Window("Loading")
 splash.Show();
 ```
 
+A plain window that paints its own content instead of hosting a page needs three style bits written out, or it will not
+look like the solid card intended:
+
+- **`WINDOW_STYLE.WS_POPUP` rather than `WindowStyles.Borderless`.** `Borderless` keeps `WS_SYSMENU`, `WS_MINIMIZEBOX`
+  and `WS_MAXIMIZEBOX` so Alt+Space, taskbar jump lists and keyboard shortcuts keep working on a window that draws its
+  own title bar. Windows then also draws its own close button in the top-right corner, on top of whatever was painted.
+  A caption-less card has nothing to minimize or maximize, so those bits stay out.
+- **`WS_EX_TOOLWINDOW`** — no taskbar button and no Alt+Tab entry for a window that lives for one second.
+- **`WS_EX_LAYERED`, paired with a color key.** GDI writes color only: the alpha byte of every pixel it paints stays zero,
+  and DWM reads that byte. A window painted this way is blended into whatever sits behind it, so a dark background lands
+  as a faint tint and text looks like a reflection. Naming one never-painted color as the transparency key makes every
+  other pixel opaque, and the rounded corners stay:
+
+```csharp
+// The key has to be set before anything is shown: a layered window keeps no attributes until some call gives it one.
+_ = Native.SetLayeredWindowAttributes(Handle, 0x010203, 0, LAYERED_WINDOW_ATTRIBUTES_FLAGS.LWA_COLORKEY);
+```
+
+The default extended style, `WindowStyles.Composition`, passes `WS_EX_NOREDIRECTIONBITMAP` instead — right for a web view,
+wrong for painting, because it tells Windows that anything drawn to the device context may be thrown away. The window class
+also carries no background brush, so filling on `WM_ERASEBKGND` is what makes the first frame on screen already show the
+content rather than an empty surface. All of this together, in a sample:
+`samples/Win32BlazorWebViewAot.BlazorSplash/SplashWindow.cs`.
+
 A page can still be attached to one by hand with `new BlazorWebView(window)`. That path never starts automatically, so
 `StartWebViewAsync()` is required — see [`AutoStartWebView`](#the-view).
 

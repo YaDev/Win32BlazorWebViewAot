@@ -12,16 +12,22 @@ namespace Win32BlazorWebViewAot.UnitTests;
 /// </summary>
 public sealed class ScaffoldSmokeTests
 {
-	[Fact]
-	public void Runner_ReachesInternalsAndDirectNTypes()
-	{
-		// Arrange: the types every other file in this project is written against.
-		var point = new POINT(1, 2);
-		var rect = new RECT { left = 0, top = 0, right = 4, bottom = 4 };
+    [Fact]
+    public void Runner_ReachesInternalsAndDirectNTypes()
+    {
+        // Arrange: the types every other file in this project is written against.
+        var point = new POINT(1, 2);
+        var rect = new RECT
+        {
+            left = 0,
+            top = 0,
+            right = 4,
+            bottom = 4,
+        };
 
-		// Act / Assert: an internal static of the library, and a message parameter that packs through DirectN.
-		Assert.Equal(WindowDpiHelper.BaseDpi, 96);
-		Assert.Equal(5, point.x + rect.right);
-		Assert.Equal((nint)7, new LPARAM(7).Value);
-	}
+        // Act / Assert: an internal static of the library, and a message parameter that packs through DirectN.
+        Assert.Equal(WindowDpiHelper.BaseDpi, 96);
+        Assert.Equal(5, point.x + rect.right);
+        Assert.Equal((nint)7, new LPARAM(7).Value);
+    }
 }

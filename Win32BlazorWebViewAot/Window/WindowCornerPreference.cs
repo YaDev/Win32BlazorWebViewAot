@@ -10,15 +10,15 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 public enum WindowCornerPreference
 {
-	/// <summary>Let the system decide, which on Windows 11 means rounded.</summary>
-	Default = 0,
+    /// <summary>Let the system decide, which on Windows 11 means rounded.</summary>
+    Default = 0,
 
-	/// <summary>Square corners.</summary>
-	DoNotRound = 1,
+    /// <summary>Square corners.</summary>
+    DoNotRound = 1,
 
-	/// <summary>Rounded with the standard radius.</summary>
-	Round = 2,
+    /// <summary>Rounded with the standard radius.</summary>
+    Round = 2,
 
-	/// <summary>Rounded with the smaller radius used for compact windows.</summary>
-	RoundSmall = 3,
+    /// <summary>Rounded with the smaller radius used for compact windows.</summary>
+    RoundSmall = 3,
 }

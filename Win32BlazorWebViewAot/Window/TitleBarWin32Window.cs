@@ -23,11 +23,9 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 public class TitleBarWin32Window : Win32Window
 {
-	/// <summary>Creates a window carrying the standard Windows caption and frame.</summary>
-	/// <param name="title">Caption text (taskbar, Alt+Tab and the title bar itself).</param>
-	/// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
-	public TitleBarWin32Window(string? title = null, RECT? rect = null)
-		: base(title, WindowStyles.TitleBar, WindowStyles.Composition, rect)
-	{
-	}
+    /// <summary>Creates a window carrying the standard Windows caption and frame.</summary>
+    /// <param name="title">Caption text (taskbar, Alt+Tab and the title bar itself).</param>
+    /// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
+    public TitleBarWin32Window(string? title = null, RECT? rect = null)
+        : base(title, WindowStyles.TitleBar, WindowStyles.Composition, rect) { }
 }

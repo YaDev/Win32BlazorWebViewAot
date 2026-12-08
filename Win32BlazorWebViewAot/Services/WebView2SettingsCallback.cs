@@ -7,6 +7,7 @@ namespace Win32BlazorWebViewAot;
 /// </summary>
 internal sealed class WebView2SettingsCallback(Action<WebView2Settings> configure)
 {
-	/// <summary>Applies this callback's changes to one view's settings.</summary>
-	public Action<WebView2Settings> Configure { get; } = configure ?? throw new ArgumentNullException(nameof(configure));
+    /// <summary>Applies this callback's changes to one view's settings.</summary>
+    public Action<WebView2Settings> Configure { get; } =
+        configure ?? throw new ArgumentNullException(nameof(configure));
 }
