@@ -25,6 +25,9 @@ See [API.md](API.md#the-view).
 - **A splash screen sample.** `samples/Win32BlazorWebViewAot.BlazorSplash` starts with a small caption-less window
 that paints its own logo, then swaps it for the main window at the moment that window's page is ready —
 `HideUntilReady`, plus an override of `OnVisibilityChanged` to close the splash.
+- **Style notes for a window that paints its own content.** A plain `Win32Window` drawn with GDI needs `WS_POPUP`,
+`WS_EX_TOOLWINDOW` and a layered color key, or Windows paints a close button over it and blends its colors into whatever
+sits behind. See [API.md](API.md#windows).
 
 ## v1.2.0
 
