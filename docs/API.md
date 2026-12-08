@@ -27,7 +27,7 @@ Both view-hosting types derive from `Win32Window`, which is public and can be us
 | Member | Notes |
 | --- | --- |
 | `Show()` `Hide()` `Minimize()` `Maximize()` `Restore()` | visibility can change at any point from the window's own thread — before `Run()`, while it pumps, or again after. `Hide()` before `Run()` keeps the window off screen until `Show()`; the page starts either way, so a window shown later displays a loaded page rather than an empty one |
-| `Run()` | shows this window unless `Hide()` was the last visibility call, then pumps messages until the window is destroyed and returns the exit code. Affects no other window. On a window that hosts a view, that same first pass also starts the page — see `AutoStartWebView` below |
+| `Run()` | shows this window unless `Hide()` was the last visibility call, then pumps messages until the window is destroyed and returns the exit code. Affects no other window. On a window that hosts a view, that same first pass also starts the page — see `AutoStartWebView` below. Two ways hold a window back: `Hide()` before this call keeps it away until something calls `Show()`, while `HideUntilReady` on a view-hosting window ends with the window on screen once its page is there |
 | `Close()` | posts `WM_CLOSE`; shutdown runs in order |
 | `Dispose()` | releases the window without waiting for a close. Safe from **any** thread and never throws: called on another thread it posts the teardown request to the thread that owns the window, so `IsDisposed` becomes true when that thread next pumps (a thread that stops pumping leaves its window alive until the process exits). Destroying the HWND is what ends the loop, so disposing the last live window of a thread returns from `Run()` — see [FAQ](FAQ.md#closing-or-disposing-a-window-does-not-end-run) |
 | `BeginDrag()` | starts the native move loop; called while a mouse button is down. A second press within the double-click time is reported as a native double-click, so the window maximizes or restores instead; a page-drawn title bar requires no `dblclick` handler because the move loop consumes the DOM click pair |
@@ -232,12 +232,14 @@ Events: `UrlLoading`, `BlazorWebViewInitializing`, `BlazorWebViewInitialized`, `
 where the default 255 means opaque. `new WebViewColor(13, 21, 36)` is the usual form, `WebViewColor.White` is provided, and
 `ToString()` returns `#rrggbb`.
 
-`BlazorWebViewWindow` and `BorderlessBlazorWebViewWindow` add two members of their own:
+`BlazorWebViewWindow` and `BorderlessBlazorWebViewWindow` add four members of their own:
 
 | Member | Notes |
 | --- | --- |
 | `BackgroundColor` | sets [`BlazorWebView.BackgroundColor`](#the-view) on the window's own view, so the start-up color can be named in a window initializer without reaching through `View` |
 | `AutoStartWebView` | default `true`: the page starts when the message loop first runs, so `return window.Run();` is the whole startup. Setting it `false` defers the start to an explicit `StartWebViewAsync()` call. Only these two window types start it automatically; a view placed on a plain `Win32Window` by hand is never started |
+| `HideUntilReady` | default `false`. Set to `true` and `Run()` skips its own show step, so no empty window reaches the screen: the window appears when the page reports its load finished — a load that ends with an error reveals it too — or after `ReadyTimeoutMs`, whichever comes first. A start that fails before a browser exists also reveals it, so an error state is visible rather than absent. Showing or hiding the window by hand ends the wait for good: from that call on, visibility follows the application and a later load report does not move it. Read at `Run()` time, so an assignment afterwards takes effect on the next run. This sits on the window, not on `View` |
+| `ReadyTimeoutMs` | default 5000: how long `HideUntilReady` gives the page before the window is shown anyway, in milliseconds. A page that never finishes therefore stops at a timeout instead of staying unseen for as long as the application runs. `0` or less removes the limit — then only a load report (finished or failed) or a failed start reveals the window |
 
 ## Event arguments
 

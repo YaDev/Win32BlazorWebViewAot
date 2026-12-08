@@ -110,6 +110,10 @@ released after `FirstPaintTimeoutMs` (default 3000 ms)
 rather than staying covered — both members are in [API.md](API.md#the-view). A window that stays empty forever has a
 different cause: [the window opens and stays empty](#the-window-opens-and-stays-empty-with-nothing-in-the-log).
 
+If coloring the gap is not enough, `HideUntilReady` on the window keeps the whole window off screen until the page has
+loaded, so an empty one never appears. It shows the window when that load finishes — or after `ReadyTimeoutMs`, if it never
+does: [API.md](API.md#windows).
+
 ## The window opens and stays empty, with nothing in the log
 
 No Microsoft Edge WebView2 Runtime installed — that is the browser component every window renders in, and Windows does not

@@ -11,6 +11,12 @@ earlier behavior. A page that never paints is released by `FirstPaintTimeoutMs` 
 covered for as long as the window is open. See [API.md](API.md#the-view).
 
 ### Added
+- **A window can stay off screen until its page is ready.** `HideUntilReady` on `BlazorWebViewWindow` and
+`BorderlessBlazorWebViewWindow` skips the show step of `Run()`, so an empty window never reaches the screen. The window
+appears when the page reports its load finished — a load that ends with an error reveals it too — or after
+`ReadyTimeoutMs` (default 5000 ms), whichever comes first; `0` or less removes that limit. A start that fails before a
+browser exists also reveals the window, so an error state is visible rather than absent. Showing or hiding the window by
+hand ends the wait, and visibility then follows the application. See [API.md](API.md#windows).
 - **A color for the start-up gap.** `BlazorWebView.BackgroundColor`, and the same property on `BlazorWebViewWindow` and
 `BorderlessBlazorWebViewWindow`, typed as the new `WebViewColor` (`R`, `G`, `B`, `A`). Naming the page's own color means
 start-up never shows a color the application does not use. Left unset, it follows Windows' light or dark app mode — white,
