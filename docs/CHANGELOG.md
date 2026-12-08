@@ -1,33 +1,22 @@
 # Changelog
 
-## Unreleased
-
-### Fixed
-- **A window no longer opens as an empty white rectangle.** A page takes a moment before it draws anything, and that gap
-showed the browser's own white background — about 0.4 seconds of it on a sample window, measured frame by frame. The
-browser is now held out of the composition tree until its first frame arrives, so the gap shows the window's background
-color instead. This changes what a window looks like at start-up; `window.View.HideUntilFirstPaint = false` restores the
-earlier behavior. A page that never paints is released by `FirstPaintTimeoutMs` (default 3000 ms), so nothing stays
-covered for as long as the window is open. See [API.md](API.md#the-view).
+## v1.2.1
 
 ### Added
-- **A window can stay off screen until its page is ready.** `HideUntilReady` on `BlazorWebViewWindow` and
-`BorderlessBlazorWebViewWindow` skips the show step of `Run()`, so an empty window never reaches the screen. The window
-appears when the page reports its load finished — a load that ends with an error reveals it too — or after
-`ReadyTimeoutMs` (default 5000 ms), whichever comes first; `0` or less removes that limit. A start that fails before a
-browser exists also reveals the window, so an error state is visible rather than absent. Showing or hiding the window by
-hand ends the wait, and visibility then follows the application. See [API.md](API.md#windows).
-- **A color for the start-up gap.** `BlazorWebView.BackgroundColor`, and the same property on `BlazorWebViewWindow` and
-`BorderlessBlazorWebViewWindow`, typed as the new `WebViewColor` (`R`, `G`, `B`, `A`). Naming the page's own color means
-start-up never shows a color the application does not use. Left unset, it follows Windows' light or dark app mode — white,
-or RGB(32, 32, 32). The color also goes to the browser, so it shows wherever a page paints nothing.
-See [API.md](API.md#the-view).
-- **A splash screen sample.** `samples/Win32BlazorWebViewAot.BlazorSplash` starts with a small caption-less window
-that paints its own logo, then swaps it for the main window at the moment that window's page is ready —
-`HideUntilReady`, plus an override of `OnVisibilityChanged` to close the splash.
+- **A window can stay off screen until its page is ready.** `HideUntilReady` skips the show step of `Run()`, so an empty
+window never reaches the screen. It appears when the load finishes or after `ReadyTimeoutMs` (default 5000 ms). Showing it
+by hand ends the wait. See [API.md](API.md#windows).
+- **A color for the start-up gap.** `BackgroundColor`, typed as the new `WebViewColor`, sets the window and browser to the
+page's own color. Left unset, it follows Windows' light or dark app mode. See [API.md](API.md#the-view).
+- **A splash screen sample.** `samples/Win32BlazorWebViewAot.BlazorSplash` shows a caption-less logo window, then swaps it
+for the main window once that page is ready.
 - **Style notes for a window that paints its own content.** A plain `Win32Window` drawn with GDI needs `WS_POPUP`,
-`WS_EX_TOOLWINDOW` and a layered color key, or Windows paints a close button over it and blends its colors into whatever
-sits behind. See [API.md](API.md#windows).
+`WS_EX_TOOLWINDOW` and a layered color key. See [API.md](API.md#windows).
+
+### Fixed
+- **A window no longer opens as an empty white rectangle.** The browser stays out of the composition tree until its first
+frame, so the gap shows the window's background color — about 0.4 seconds on a sample window, measured frame by frame.
+`HideUntilFirstPaint = false` restores the earlier behavior. See [API.md](API.md#the-view).
 
 ## v1.2.0
 
