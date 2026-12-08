@@ -72,6 +72,7 @@ The samples use a `ProjectReference` to the library in this repository, not the 
 ```powershell
 dotnet run --project samples/Win32BlazorWebViewAot.Blazor            # Blazor app, Windows draws the title bar
 dotnet run --project samples/Win32BlazorWebViewAot.BlazorBorderless  # Blazor app, page draws its own title bar
+dotnet run --project samples/Win32BlazorWebViewAot.BlazorSplash      # Blazor app, splash screen until the page loads
 dotnet run --project samples/Win32BlazorWebViewAot.Html              # HTML + JS, native title bar
 dotnet run --project samples/Win32BlazorWebViewAot.HtmlBorderless    # HTML + JS, page-drawn title bar
 dotnet run --project samples/Win32BlazorWebViewAot.React             # React + TypeScript, page-drawn title bar

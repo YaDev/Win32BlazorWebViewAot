@@ -31,6 +31,10 @@ internal static class Program
 			Services = services,
 			HostPage = "wwwroot/index.html",
 
+			// The page's own background (wwwroot/css/app.css: --bg), so startup opens in it instead of flashing white before
+			// the sheet runs.
+			BackgroundColor = new WebViewColor(27, 29, 32),
+
 			// Sizes are physical pixels — the unit of WindowRect. 1600 × 950 leaves desktop visible on all four sides of a
 			// 1920 × 1080 display, and the minimum is where sizing at the border stops; a size set from code is not stopped.
 			Width = 1600,

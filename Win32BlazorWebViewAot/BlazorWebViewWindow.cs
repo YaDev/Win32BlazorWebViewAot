@@ -35,6 +35,10 @@ public class BlazorWebViewWindow : Win32Window
 {
 	private Task? _closeTask;
 
+	// The wait for the page: one flag, plus the queue to post the reveal onto. Arming happens inside Run(), on the window's own thread.
+	private bool _readyWatchArmed;
+	private Win32MessageQueue? _readyWatchQueue;
+
 	/// <summary>Creates a window and the view that fills it.</summary>
 	/// <param name="title">Caption text (taskbar and Alt+Tab).</param>
 	/// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
@@ -56,6 +60,10 @@ public class BlazorWebViewWindow : Win32Window
 		: base(title, style, extendedStyle, rect)
 	{
 		View = new BlazorWebView(this);
+
+		// Subscribed once for the life of the window: both handlers do nothing while no wait is armed.
+		View.NavigationFinished += HandlePageReported;
+		View.StartFailed += HandleReadySignal;
 	}
 
 	/// <summary>The view this window hosts.</summary>
@@ -66,6 +74,13 @@ public class BlazorWebViewWindow : Win32Window
 	{
 		get => View.Services;
 		set => View.Services = value;
+	}
+
+	/// <inheritdoc cref="BlazorWebView.BackgroundColor"/>
+	public WebViewColor? BackgroundColor
+	{
+		get => View.BackgroundColor;
+		set => View.BackgroundColor = value;
 	}
 
 	/// <inheritdoc cref="BlazorWebView.HostPage"/>
@@ -137,6 +152,29 @@ public class BlazorWebViewWindow : Win32Window
 	/// </summary>
 	public bool AutoStartWebView { get; set; } = true;
 
+	/// <summary>
+	/// Keeps the window off screen until its page has finished loading, so an empty window is never what a user sees first. Default
+	/// <see langword="false"/>: <see cref="Win32Window.Run"/> shows the window as it always did.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// With the flag set, <see cref="Win32Window.Run"/> skips its own show step and waits. The window appears when the page reports its load
+	/// finished — whether that load ended well or with an error — or after <see cref="ReadyTimeoutMs"/>, whichever comes first. A start that fails
+	/// before a page exists reveals it too, so an error state is visible rather than absent.
+	/// </para>
+	/// <para>
+	/// Showing or hiding the window by hand ends the wait for good: from that call on, visibility belongs to the application and a later load report
+	/// does not move it. Both members are read at <see cref="Win32Window.Run"/> time; assigning afterwards is ignored until the next run.
+	/// </para>
+	/// </remarks>
+	public bool HideUntilReady { get; set; }
+
+	/// <summary>
+	/// How long <see cref="HideUntilReady"/> waits for the page before showing the window anyway, in milliseconds. Default 5000. A value of zero or
+	/// less removes the limit, which leaves the load report as the only thing that reveals the window.
+	/// </summary>
+	public int ReadyTimeoutMs { get; set; } = 5000;
+
 	/// <summary>Starts the web view in this window: creates the browser, mounts the root components, and issues the first
 	/// navigation. See <see cref="BlazorWebView.StartWebViewAsync"/>.</summary>
 	public Task StartWebViewAsync(CancellationToken cancellationToken = default) => View.StartWebViewAsync(cancellationToken);
@@ -153,6 +191,92 @@ public class BlazorWebViewWindow : Win32Window
 		{
 			View.AutoStart();
 		}
+	}
+
+	/// <inheritdoc />
+	protected override bool ShowWindowAtRun()
+	{
+		if (!HideUntilReady)
+		{
+			return base.ShowWindowAtRun();
+		}
+
+		// A window that is already on screen was put there by the application, so there is nothing to hold back and nothing to wait for.
+		if (IsVisible)
+		{
+			return false;
+		}
+
+		ArmReadyWatch();
+		return false;
+	}
+
+	/// <inheritdoc />
+	protected override void OnVisibilityChanged(bool isVisible)
+	{
+		// Any visibility call hands visibility over, including the reveal below, which clears the flag before it shows. A load report that arrives
+		// afterwards must not contradict what was just asked for.
+		_readyWatchArmed = false;
+
+		base.OnVisibilityChanged(isVisible);
+	}
+
+	/// <summary>
+	/// Starts the wait: remembers where to post the reveal and sets the timer. The timer runs on the thread pool, so its continuation only posts
+	/// onto this window's queue — visibility belongs to the window's own thread.
+	/// </summary>
+	private void ArmReadyWatch()
+	{
+		// Run() is where this happens, and the view has already made this thread own a queue by then. Creating one here would only matter for a
+		// window whose queue was retired between construction and the run.
+		_readyWatchQueue = Win32MessageQueue.Current ?? Win32MessageQueue.GetOrCreateForCurrentThread();
+		_readyWatchArmed = true;
+
+		if (ReadyTimeoutMs <= 0)
+		{
+			return;
+		}
+
+		_ = Task.Delay(ReadyTimeoutMs).ContinueWith(
+			static (_, state) => ((BlazorWebViewWindow)state!).RevealFromTimer(),
+			this,
+			CancellationToken.None,
+			TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default);
+	}
+
+	/// <summary>Timer path: the wait is over with no load report, so show the window as it stands.</summary>
+	private void RevealFromTimer() => HandleReadySignal();
+
+	/// <summary>Load path: a finished page reveals the window whether that load ended well or with an error.</summary>
+	private void HandlePageReported(bool isSuccess) => HandleReadySignal();
+
+	/// <summary>
+	/// Ends the wait by asking for one reveal on the window's own thread. A queue that has stopped means the window is gone, so a refused post needs
+	/// no answer here.
+	/// </summary>
+	private void HandleReadySignal()
+	{
+		if (!_readyWatchArmed || IsDisposed)
+		{
+			return;
+		}
+
+		_ = _readyWatchQueue?.TryPost(RevealOnce);
+	}
+
+	/// <summary>
+	/// Shows the window once. The flag goes down before the call, because showing raises a visibility change and that change ends the wait too.
+	/// </summary>
+	private void RevealOnce()
+	{
+		if (!_readyWatchArmed || IsDisposed)
+		{
+			return;
+		}
+
+		_readyWatchArmed = false;
+		Show();
 	}
 
 	/// <inheritdoc />
@@ -199,6 +323,10 @@ public class BlazorWebViewWindow : Win32Window
 	{
 		if (disposing)
 		{
+			_readyWatchArmed = false;
+			View.NavigationFinished -= HandlePageReported;
+			View.StartFailed -= HandleReadySignal;
+
 			// Disposal of the view is normally done by CloseCoreAsync. Reaching here without it means the owner threw
 			// the window away synchronously: start releasing the browser, but neither await on a message loop that may be
 			// gone nor drop what that release failed with. Base.Dispose also guarantees this runs on the window's own thread.

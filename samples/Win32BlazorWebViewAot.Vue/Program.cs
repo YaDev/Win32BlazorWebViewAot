@@ -24,6 +24,7 @@ internal static class Program
 	private static int Main()
 	{
 		var services = new ServiceCollection();
+
 		services.AddWin32BlazorWebViewAot();
 		services.AddLogging(builder =>
 		{
@@ -46,6 +47,11 @@ internal static class Program
 		{
 			Services = provider,
 			HostPage = "wwwroot/index.html",
+
+			// The window appears before the page has drawn anything, and this is the color that fills it. Matching what the
+			// style sheet will paint means startup never shows a color the app does not use; left unset it follows Windows'
+			// light or dark app mode.
+			BackgroundColor = new WebViewColor(13, 21, 36),
 
 			// Sizes are physical pixels — the unit of WindowRect. 1600 × 950 leaves desktop visible on all four sides of a
 			// 1920 × 1080 display, and the minimum is where sizing at the border stops; a size set from code is not stopped.

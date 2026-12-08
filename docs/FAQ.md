@@ -90,6 +90,30 @@ DLL (look under `runtimes\`), or `Win32BlazorWebViewAotEmbedWebView2Loader=false
 finds nothing to embed reports it — "found no win-x64 WebView2Loader.dll to embed" — and leaves the loose DLL in place
 rather than producing an exe that cannot start; `Win32BlazorWebViewAotLoaderDir` points at a folder holding a copy.
 
+## The window shows one flat color for a moment before the page appears
+
+That gap is real. Windows draws the window as soon as `Run()` is called; the page needs longer — the browser is created,
+the Blazor circuit connects, then a first frame arrives. Nothing exists to draw in between.
+
+Set `BackgroundColor` on the window to the color your page starts with, and the gap stops reading as an empty window:
+
+```csharp
+using var window = new BorderlessBlazorWebViewWindow("Editor")
+{
+    BackgroundColor = new WebViewColor(13, 21, 36),   // the color the style sheet opens with
+};
+```
+
+Left unset, that color follows Windows' light or dark app mode. The browser is also held back (`HideUntilFirstPaint`,
+default `true`) until its first frame, so an unpainted white surface is never what you see. A page that never paints is
+released after `FirstPaintTimeoutMs` (default 3000 ms)
+rather than staying covered — both members are in [API.md](API.md#the-view). A window that stays empty forever has a
+different cause: [the window opens and stays empty](#the-window-opens-and-stays-empty-with-nothing-in-the-log).
+
+If coloring the gap is not enough, `HideUntilReady` on the window keeps the whole window off screen until the page has
+loaded, so an empty one never appears. It shows the window when that load finishes — or after `ReadyTimeoutMs`, if it never
+does: [API.md](API.md#windows).
+
 ## The window opens and stays empty, with nothing in the log
 
 No Microsoft Edge WebView2 Runtime installed — that is the browser component every window renders in, and Windows does not
