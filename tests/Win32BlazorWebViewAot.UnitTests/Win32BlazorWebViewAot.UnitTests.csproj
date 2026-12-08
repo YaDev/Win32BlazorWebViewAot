@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <!--
     Fast unit tests for the library's pure logic: message-parameter packing, hit-test bands, DPI math, the default
     navigation policy, hardening defaults, host-page resolution and .ico container parsing. No window, no COM object,
@@ -52,5 +51,4 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Win32BlazorWebViewAot\Win32BlazorWebViewAot.csproj" />
   </ItemGroup>
-
 </Project>

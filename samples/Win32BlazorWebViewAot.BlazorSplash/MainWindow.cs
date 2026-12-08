@@ -20,16 +20,16 @@ namespace Win32BlazorWebViewAot.BlazorSplash;
 /// </remarks>
 internal sealed class MainWindow(string title) : BorderlessBlazorWebViewWindow(title)
 {
-	/// <summary>The window to close on the first reveal. Leaving it unset means this window has no splash.</summary>
-	public Win32Window? Splash { get; init; }
+    /// <summary>The window to close on the first reveal. Leaving it unset means this window has no splash.</summary>
+    public Win32Window? Splash { get; init; }
 
-	protected override void OnVisibilityChanged(bool isVisible)
-	{
-		base.OnVisibilityChanged(isVisible);
+    protected override void OnVisibilityChanged(bool isVisible)
+    {
+        base.OnVisibilityChanged(isVisible);
 
-		if (isVisible)
-		{
-			Splash?.Close();
-		}
-	}
+        if (isVisible)
+        {
+            Splash?.Close();
+        }
+    }
 }

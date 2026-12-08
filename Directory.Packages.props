@@ -1,5 +1,4 @@
 <Project>
-
   <!--
     Central package management: one version per NuGet package for every project in this repository.
 
@@ -50,5 +49,4 @@
     <PackageVersion Include="xunit" Version="2.9.2" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
-
 </Project>

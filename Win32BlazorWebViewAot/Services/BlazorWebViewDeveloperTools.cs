@@ -6,10 +6,10 @@ namespace Win32BlazorWebViewAot;
 /// </summary>
 public sealed class BlazorWebViewDeveloperTools
 {
-	/// <summary>
-	/// Defaults to <see langword="false"/>, so a release build never exposes the browser console.
-	/// Opt in from a <c>#if DEBUG</c> block with
-	/// <see cref="BlazorWebViewServiceCollectionExtensions.AddBlazorWebViewDeveloperTools"/>.
-	/// </summary>
-	public bool Enabled { get; set; }
+    /// <summary>
+    /// Defaults to <see langword="false"/>, so a release build never exposes the browser console.
+    /// Opt in from a <c>#if DEBUG</c> block with
+    /// <see cref="BlazorWebViewServiceCollectionExtensions.AddBlazorWebViewDeveloperTools"/>.
+    /// </summary>
+    public bool Enabled { get; set; }
 }

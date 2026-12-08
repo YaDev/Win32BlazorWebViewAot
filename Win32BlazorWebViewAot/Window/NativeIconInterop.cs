@@ -10,11 +10,25 @@ namespace Win32BlazorWebViewAot;
 /// <summary>Raw user32 icon creation, for containers parsed by <see cref="WindowIcon"/>.</summary>
 internal static partial class NativeIconInterop
 {
-	/// <summary>Builds an HICON from one entry of a parsed .ico container. Returns zero when the entry cannot be rendered.</summary>
-	[LibraryImport("user32.dll")]
-	internal static unsafe partial nint CreateIconFromResourceEx(byte* pbIconStart, int cbIconData, int fIcon, uint dwVersion, int cxDesired, int cyDesired, uint fuFlags);
+    /// <summary>Builds an HICON from one entry of a parsed .ico container. Returns zero when the entry cannot be rendered.</summary>
+    [LibraryImport("user32.dll")]
+    internal static unsafe partial nint CreateIconFromResourceEx(
+        byte* pbIconStart,
+        int cbIconData,
+        int fIcon,
+        uint dwVersion,
+        int cxDesired,
+        int cyDesired,
+        uint fuFlags
+    );
 
-	/// <summary>Finds the container entry best matching a requested size. Returns its index, or zero when none can be used.</summary>
-	[LibraryImport("user32.dll")]
-	internal static unsafe partial int LookupIconIdFromDirectoryEx(byte* presbits, int fIcon, int cxDesired, int cyDesired, uint flags);
+    /// <summary>Finds the container entry best matching a requested size. Returns its index, or zero when none can be used.</summary>
+    [LibraryImport("user32.dll")]
+    internal static unsafe partial int LookupIconIdFromDirectoryEx(
+        byte* presbits,
+        int fIcon,
+        int cxDesired,
+        int cyDesired,
+        uint flags
+    );
 }

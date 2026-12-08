@@ -10,33 +10,33 @@ namespace Win32BlazorWebViewAot.UnitTests;
 /// </summary>
 public sealed class BlazorWebViewInitializingEventArgsTests
 {
-	[Fact]
-	public void Ctor_CarriesItsOwnSettings()
-	{
-		var args = new BlazorWebViewInitializingEventArgs();
+    [Fact]
+    public void Ctor_CarriesItsOwnSettings()
+    {
+        var args = new BlazorWebViewInitializingEventArgs();
 
-		Assert.NotNull(args.Settings);
-	}
+        Assert.NotNull(args.Settings);
+    }
 
-	[Fact]
-	public void Settings_RejectsNull()
-	{
-		var args = new BlazorWebViewInitializingEventArgs();
+    [Fact]
+    public void Settings_RejectsNull()
+    {
+        var args = new BlazorWebViewInitializingEventArgs();
 
-		var thrown = Assert.Throws<ArgumentNullException>(() => args.Settings = null!);
+        var thrown = Assert.Throws<ArgumentNullException>(() => args.Settings = null!);
 
-		// A setter names its parameter, as the framework's own properties do.
-		Assert.Equal("value", thrown.ParamName);
-	}
+        // A setter names its parameter, as the framework's own properties do.
+        Assert.Equal("value", thrown.ParamName);
+    }
 
-	[Fact]
-	public void Settings_KeepsAnInstanceAssigned()
-	{
-		var args = new BlazorWebViewInitializingEventArgs();
-		var mine = new WebView2Settings { ZoomFactor = 2.0 };
+    [Fact]
+    public void Settings_KeepsAnInstanceAssigned()
+    {
+        var args = new BlazorWebViewInitializingEventArgs();
+        var mine = new WebView2Settings { ZoomFactor = 2.0 };
 
-		args.Settings = mine;
+        args.Settings = mine;
 
-		Assert.Same(mine, args.Settings);
-	}
+        Assert.Same(mine, args.Settings);
+    }
 }

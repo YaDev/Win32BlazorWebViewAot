@@ -16,39 +16,44 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 internal static class StartupBackdrop
 {
-	// The same key Settings writes when the app-mode toggle changes. Read from HKCU because it is a per-user choice.
-	private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    // The same key Settings writes when the app-mode toggle changes. Read from HKCU because it is a per-user choice.
+    private const string PersonalizeKey =
+        @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
-	/// <summary>
-	/// Turns the value of <c>AppsUseLightTheme</c> into a color: <c>0</c> means dark app mode and gives RGB(32, 32, 32),
-	/// anything else — including no value at all — is treated as light and gives white.
-	/// </summary>
-	/// <remarks>
-	/// A missing key reads as light on purpose. That is what Windows itself does for a profile that never set the value,
-	/// and it keeps an unreadable registry from turning every window dark.
-	/// </remarks>
-	internal static WebViewColor FromAppsUseLightTheme(int? appsUseLightTheme) =>
-		appsUseLightTheme == 0 ? new WebViewColor(32, 32, 32) : WebViewColor.White;
+    /// <summary>
+    /// Turns the value of <c>AppsUseLightTheme</c> into a color: <c>0</c> means dark app mode and gives RGB(32, 32, 32),
+    /// anything else — including no value at all — is treated as light and gives white.
+    /// </summary>
+    /// <remarks>
+    /// A missing key reads as light on purpose. That is what Windows itself does for a profile that never set the value,
+    /// and it keeps an unreadable registry from turning every window dark.
+    /// </remarks>
+    internal static WebViewColor FromAppsUseLightTheme(int? appsUseLightTheme) =>
+        appsUseLightTheme == 0 ? new WebViewColor(32, 32, 32) : WebViewColor.White;
 
-	/// <summary>Reads this user's app mode once. Returns <see langword="null"/> when the value cannot be read.</summary>
-	internal static int? ReadAppsUseLightTheme()
-	{
-		try
-		{
-			using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKey);
+    /// <summary>Reads this user's app mode once. Returns <see langword="null"/> when the value cannot be read.</summary>
+    internal static int? ReadAppsUseLightTheme()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKey);
 
-			// The value is a DWORD, but a registry read hands back an object: anything unexpected is treated as unread rather than
-			// thrown away on a cast, because the fallback color is a reasonable answer either way.
-			return key?.GetValue("AppsUseLightTheme") is int value ? value : null;
-		}
-		catch (Exception exception)
-			when (exception is System.Security.SecurityException or UnauthorizedAccessException or IOException)
-		{
-			// A restricted profile can refuse the read. The default color is the answer, not a failure worth reporting.
-			return null;
-		}
-	}
+            // The value is a DWORD, but a registry read hands back an object: anything unexpected is treated as unread rather than
+            // thrown away on a cast, because the fallback color is a reasonable answer either way.
+            return key?.GetValue("AppsUseLightTheme") is int value ? value : null;
+        }
+        catch (Exception exception)
+            when (exception
+                    is System.Security.SecurityException
+                        or UnauthorizedAccessException
+                        or IOException
+            )
+        {
+            // A restricted profile can refuse the read. The default color is the answer, not a failure worth reporting.
+            return null;
+        }
+    }
 
-	/// <summary>The color to use when the application has not chosen one.</summary>
-	internal static WebViewColor SystemDefault => FromAppsUseLightTheme(ReadAppsUseLightTheme());
+    /// <summary>The color to use when the application has not chosen one.</summary>
+    internal static WebViewColor SystemDefault => FromAppsUseLightTheme(ReadAppsUseLightTheme());
 }

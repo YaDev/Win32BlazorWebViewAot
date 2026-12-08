@@ -31,11 +31,9 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 public class BorderlessBlazorWebViewWindow : BlazorWebViewWindow
 {
-	/// <summary>Creates a borderless window and the view that fills it.</summary>
-	/// <param name="title">The caption (taskbar and Alt+Tab label), even though no frame draws it.</param>
-	/// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
-	public BorderlessBlazorWebViewWindow(string? title = null, RECT? rect = null)
-		: base(title, WindowStyles.Borderless, WindowStyles.Composition, rect)
-	{
-	}
+    /// <summary>Creates a borderless window and the view that fills it.</summary>
+    /// <param name="title">The caption (taskbar and Alt+Tab label), even though no frame draws it.</param>
+    /// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
+    public BorderlessBlazorWebViewWindow(string? title = null, RECT? rect = null)
+        : base(title, WindowStyles.Borderless, WindowStyles.Composition, rect) { }
 }

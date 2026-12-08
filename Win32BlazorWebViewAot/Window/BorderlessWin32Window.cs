@@ -24,11 +24,9 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 public class BorderlessWin32Window : Win32Window
 {
-	/// <summary>Creates a borderless window whose client area is the whole window.</summary>
-	/// <param name="title">The caption (taskbar text and Alt+Tab label), even though no frame draws it.</param>
-	/// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
-	public BorderlessWin32Window(string? title = null, RECT? rect = null)
-		: base(title, WindowStyles.Borderless, WindowStyles.Composition, rect)
-	{
-	}
+    /// <summary>Creates a borderless window whose client area is the whole window.</summary>
+    /// <param name="title">The caption (taskbar text and Alt+Tab label), even though no frame draws it.</param>
+    /// <param name="rect">Initial size in physical pixels, or <see langword="null"/> for the system default.</param>
+    public BorderlessWin32Window(string? title = null, RECT? rect = null)
+        : base(title, WindowStyles.Borderless, WindowStyles.Composition, rect) { }
 }

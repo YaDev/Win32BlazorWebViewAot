@@ -12,117 +12,125 @@ namespace Win32BlazorWebViewAot.UnitTests;
 /// </summary>
 public sealed class RootComponentsCollectionTests
 {
-	[Fact]
-	public void Add_SecondComponentAtTheSameSelector_IsRefused()
-	{
-		var components = new RootComponentsCollection { new("#app", typeof(FirstComponent)) };
+    [Fact]
+    public void Add_SecondComponentAtTheSameSelector_IsRefused()
+    {
+        var components = new RootComponentsCollection { new("#app", typeof(FirstComponent)) };
 
-		var exception = Assert.Throws<ArgumentException>(() => components.Add(new("#app", typeof(SecondComponent))));
+        var exception = Assert.Throws<ArgumentException>(() =>
+            components.Add(new("#app", typeof(SecondComponent)))
+        );
 
-		Assert.Contains("#app", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("#app", exception.Message, StringComparison.Ordinal);
 
-		// The parameter of InsertItem/SetItem that carried it.
-		Assert.Equal("item", exception.ParamName);
-	}
+        // The parameter of InsertItem/SetItem that carried it.
+        Assert.Equal("item", exception.ParamName);
+    }
 
-	[Fact]
-	public void Add_SelectorDifferingOnlyInCase_IsTheSameSelector()
-	{
-		var components = new RootComponentsCollection { new("#App", typeof(FirstComponent)) };
+    [Fact]
+    public void Add_SelectorDifferingOnlyInCase_IsTheSameSelector()
+    {
+        var components = new RootComponentsCollection { new("#App", typeof(FirstComponent)) };
 
-		var exception = Assert.Throws<ArgumentException>(() => components.Add(new("#app", typeof(SecondComponent))));
+        var exception = Assert.Throws<ArgumentException>(() =>
+            components.Add(new("#app", typeof(SecondComponent)))
+        );
 
-		// Both spellings are named so the application can see which two mounts collided.
-		Assert.Contains("#App", exception.Message, StringComparison.Ordinal);
-		Assert.Contains("#app", exception.Message, StringComparison.Ordinal);
-	}
+        // Both spellings are named so the application can see which two mounts collided.
+        Assert.Contains("#App", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("#app", exception.Message, StringComparison.Ordinal);
+    }
 
-	[Fact]
-	public void Add_SelectorDifferingOnlyByWhitespace_IsTheSameSelector()
-	{
-		var components = new RootComponentsCollection { new("#app ", typeof(FirstComponent)) };
+    [Fact]
+    public void Add_SelectorDifferingOnlyByWhitespace_IsTheSameSelector()
+    {
+        var components = new RootComponentsCollection { new("#app ", typeof(FirstComponent)) };
 
-		Assert.Throws<ArgumentException>(() => components.Add(new("#app", typeof(SecondComponent))));
-	}
+        Assert.Throws<ArgumentException>(() =>
+            components.Add(new("#app", typeof(SecondComponent)))
+        );
+    }
 
-	[Fact]
-	public void AddGeneric_SecondComponentAtTheSameSelector_IsRefused()
-	{
-		var components = new RootComponentsCollection();
-		components.Add<FirstComponent>("#app");
+    [Fact]
+    public void AddGeneric_SecondComponentAtTheSameSelector_IsRefused()
+    {
+        var components = new RootComponentsCollection();
+        components.Add<FirstComponent>("#app");
 
-		Assert.Throws<ArgumentException>(() => components.Add<SecondComponent>("#app"));
+        Assert.Throws<ArgumentException>(() => components.Add<SecondComponent>("#app"));
 
-		// The refusal changed nothing: the first mount is still the one that will run.
-		Assert.Single(components, component => component.Selector == "#app" && component.ComponentType == typeof(FirstComponent));
-	}
+        // The refusal changed nothing: the first mount is still the one that will run.
+        Assert.Single(components, component =>
+            component.Selector == "#app" && component.ComponentType == typeof(FirstComponent)
+        );
+    }
 
-	[Fact]
-	public void Indexer_AssigningASelectorAnotherComponentHas_IsRefused()
-	{
-		var components = new RootComponentsCollection
-		{
-			new("#app", typeof(FirstComponent)),
-			new("#sidebar", typeof(SecondComponent)),
-		};
+    [Fact]
+    public void Indexer_AssigningASelectorAnotherComponentHas_IsRefused()
+    {
+        var components = new RootComponentsCollection
+        {
+            new("#app", typeof(FirstComponent)),
+            new("#sidebar", typeof(SecondComponent)),
+        };
 
-		Assert.Throws<ArgumentException>(() => components[1] = new("#app", typeof(SecondComponent)));
-	}
+        Assert.Throws<ArgumentException>(() =>
+            components[1] = new("#app", typeof(SecondComponent))
+        );
+    }
 
-	[Fact]
-	public void Indexer_ReplacingAComponentAtItsOwnSelector_IsAllowed()
-	{
-		var components = new RootComponentsCollection { new("#app", typeof(FirstComponent)) };
+    [Fact]
+    public void Indexer_ReplacingAComponentAtItsOwnSelector_IsAllowed()
+    {
+        var components = new RootComponentsCollection { new("#app", typeof(FirstComponent)) };
 
-		// Swapping what mounts at a selector is how a running view changes; only a second component there is refused.
-		components[0] = new("#app", typeof(SecondComponent));
+        // Swapping what mounts at a selector is how a running view changes; only a second component there is refused.
+        components[0] = new("#app", typeof(SecondComponent));
 
-		Assert.Equal(typeof(SecondComponent), Assert.Single(components).ComponentType);
-	}
+        Assert.Equal(typeof(SecondComponent), Assert.Single(components).ComponentType);
+    }
 
-	[Fact]
-	public void Add_DistinctSelectors_AreAllAccepted()
-	{
-		var components = new RootComponentsCollection
-		{
-			new("#app", typeof(FirstComponent)),
-			new("#sidebar", typeof(SecondComponent)),
-			new("#footer", typeof(FirstComponent)),
-		};
+    [Fact]
+    public void Add_DistinctSelectors_AreAllAccepted()
+    {
+        var components = new RootComponentsCollection
+        {
+            new("#app", typeof(FirstComponent)),
+            new("#sidebar", typeof(SecondComponent)),
+            new("#footer", typeof(FirstComponent)),
+        };
 
-		Assert.Equal(3, components.Count);
-	}
+        Assert.Equal(3, components.Count);
+    }
 
-	[Fact]
-	public void RootComponent_TypeThatIsNotAComponent_IsRefused()
-	{
-		var exception = Assert.Throws<ArgumentException>(() => new RootComponent("#app", typeof(string)));
+    [Fact]
+    public void RootComponent_TypeThatIsNotAComponent_IsRefused()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            new RootComponent("#app", typeof(string))
+        );
 
-		Assert.Contains(nameof(String), exception.Message, StringComparison.Ordinal);
-		Assert.Equal("componentType", exception.ParamName);
-	}
+        Assert.Contains(nameof(String), exception.Message, StringComparison.Ordinal);
+        Assert.Equal("componentType", exception.ParamName);
+    }
 
-	[Fact]
-	public void RootComponent_ComponentType_StillGuardsNull()
-	{
-		Assert.Throws<ArgumentNullException>(() => new RootComponent("#app", null!));
-	}
+    [Fact]
+    public void RootComponent_ComponentType_StillGuardsNull()
+    {
+        Assert.Throws<ArgumentNullException>(() => new RootComponent("#app", null!));
+    }
 
-	private sealed class FirstComponent : IComponent
-	{
-		public void Attach(RenderHandle renderHandle)
-		{
-		}
+    private sealed class FirstComponent : IComponent
+    {
+        public void Attach(RenderHandle renderHandle) { }
 
-		public Task SetParametersAsync(ParameterView parameters) => Task.CompletedTask;
-	}
+        public Task SetParametersAsync(ParameterView parameters) => Task.CompletedTask;
+    }
 
-	private sealed class SecondComponent : IComponent
-	{
-		public void Attach(RenderHandle renderHandle)
-		{
-		}
+    private sealed class SecondComponent : IComponent
+    {
+        public void Attach(RenderHandle renderHandle) { }
 
-		public Task SetParametersAsync(ParameterView parameters) => Task.CompletedTask;
-	}
+        public Task SetParametersAsync(ParameterView parameters) => Task.CompletedTask;
+    }
 }

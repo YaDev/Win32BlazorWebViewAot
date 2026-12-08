@@ -27,36 +27,41 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 internal static class EmbeddedContent
 {
-	/// <summary>The resource folder the build embeds content under, and the name callers use by default.</summary>
-	public const string DefaultBaseFolder = "wwwroot";
+    /// <summary>The resource folder the build embeds content under, and the name callers use by default.</summary>
+    public const string DefaultBaseFolder = "wwwroot";
 
-	private static readonly ConcurrentDictionary<(Assembly Assembly, string BaseFolder), IFileProvider?> Cache = new();
+    private static readonly ConcurrentDictionary<
+        (Assembly Assembly, string BaseFolder),
+        IFileProvider?
+    > Cache = new();
 
-	/// <summary>
-	/// Returns a provider for <paramref name="assembly"/>'s embedded content, or <see langword="null"/> when the
-	/// assembly carries none — which is the normal case for an app that keeps its content on disk.
-	/// </summary>
-	/// <param name="assembly">Assembly to read, or <see langword="null"/> to use the entry assembly.</param>
-	/// <param name="baseFolder">Resource folder the content was embedded under, e.g. <c>wwwroot</c>.</param>
-	public static IFileProvider? Create(Assembly? assembly, string baseFolder)
-	{
-		if (string.IsNullOrWhiteSpace(baseFolder))
-		{
-			return null;
-		}
+    /// <summary>
+    /// Returns a provider for <paramref name="assembly"/>'s embedded content, or <see langword="null"/> when the
+    /// assembly carries none — which is the normal case for an app that keeps its content on disk.
+    /// </summary>
+    /// <param name="assembly">Assembly to read, or <see langword="null"/> to use the entry assembly.</param>
+    /// <param name="baseFolder">Resource folder the content was embedded under, e.g. <c>wwwroot</c>.</param>
+    public static IFileProvider? Create(Assembly? assembly, string baseFolder)
+    {
+        if (string.IsNullOrWhiteSpace(baseFolder))
+        {
+            return null;
+        }
 
-		var target = assembly ?? Assembly.GetEntryAssembly();
-		if (target is null)
-		{
-			return null;
-		}
+        var target = assembly ?? Assembly.GetEntryAssembly();
+        if (target is null)
+        {
+            return null;
+        }
 
-		return Cache.GetOrAdd((target, baseFolder), static key => CreateProvider(key.Assembly, key.BaseFolder));
-	}
+        return Cache.GetOrAdd((target, baseFolder), static key =>
+            CreateProvider(key.Assembly, key.BaseFolder)
+        );
+    }
 
-	private static IFileProvider? CreateProvider(Assembly assembly, string baseFolder)
-	{
-		var provider = new EmbeddedResourceFileProvider(assembly, baseFolder);
-		return provider.IsEmpty ? null : provider;
-	}
+    private static IFileProvider? CreateProvider(Assembly assembly, string baseFolder)
+    {
+        var provider = new EmbeddedResourceFileProvider(assembly, baseFolder);
+        return provider.IsEmpty ? null : provider;
+    }
 }

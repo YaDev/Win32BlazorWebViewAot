@@ -29,50 +29,52 @@ namespace Win32BlazorWebViewAot.Html;
 /// </remarks>
 public static class DotNetBridge
 {
-	/// <summary>Set by <c>Program</c> so a call that arrives is visible in the console; the samples verify interop this way.</summary>
-	public static Action<string>? Log { get; set; }
+    /// <summary>Set by <c>Program</c> so a call that arrives is visible in the console; the samples verify interop this way.</summary>
+    public static Action<string>? Log { get; set; }
 
-	/// <summary>
-	/// A plain synchronous method, called from JS with <c>invokeMethodAsync</c> like any other. The synchronous
-	/// <c>DotNet.invokeMethod</c> is not implemented on this channel — it throws "isn't supported" — so a value that is ready
-	/// immediately still arrives as a resolved promise. Keeping the C# side synchronous is what matters: nothing here should
-	/// block the page for longer than it has to.
-	/// </summary>
-	[JSInvokable(nameof(GetMachineName))]
-	public static string GetMachineName()
-	{
-		Log?.Invoke("GetMachineName");
-		return Environment.MachineName;
-	}
+    /// <summary>
+    /// A plain synchronous method, called from JS with <c>invokeMethodAsync</c> like any other. The synchronous
+    /// <c>DotNet.invokeMethod</c> is not implemented on this channel — it throws "isn't supported" — so a value that is ready
+    /// immediately still arrives as a resolved promise. Keeping the C# side synchronous is what matters: nothing here should
+    /// block the page for longer than it has to.
+    /// </summary>
+    [JSInvokable(nameof(GetMachineName))]
+    public static string GetMachineName()
+    {
+        Log?.Invoke("GetMachineName");
+        return Environment.MachineName;
+    }
 
-	/// <summary>
-	/// Arguments in, awaitable result out: the shape to use for anything real. JS passes JSON, which arrives typed.
-	/// </summary>
-	[JSInvokable(nameof(SumAsync))]
-	public static async Task<int> SumAsync(int first, int second)
-	{
-		Log?.Invoke($"SumAsync({first}, {second})");
+    /// <summary>
+    /// Arguments in, awaitable result out: the shape to use for anything real. JS passes JSON, which arrives typed.
+    /// </summary>
+    [JSInvokable(nameof(SumAsync))]
+    public static async Task<int> SumAsync(int first, int second)
+    {
+        Log?.Invoke($"SumAsync({first}, {second})");
 
-		// Deliberately slow: the page stays responsive and its clock keeps ticking while this runs.
-		await Task.Delay(250).ConfigureAwait(false);
-		return first + second;
-	}
+        // Deliberately slow: the page stays responsive and its clock keeps ticking while this runs.
+        await Task.Delay(250).ConfigureAwait(false);
+        return first + second;
+    }
 
-	/// <summary>
-	/// Several values back in one round trip. A collection of strings serializes without help from a custom converter, which
-	/// is what makes it safe under Native AOT — see the note on this class about reflection-based IPC serialization.
-	/// </summary>
-	[JSInvokable(nameof(GetRuntimeFactsAsync))]
-	public static Task<string[]> GetRuntimeFactsAsync()
-	{
-		Log?.Invoke("GetRuntimeFactsAsync");
+    /// <summary>
+    /// Several values back in one round trip. A collection of strings serializes without help from a custom converter, which
+    /// is what makes it safe under Native AOT — see the note on this class about reflection-based IPC serialization.
+    /// </summary>
+    [JSInvokable(nameof(GetRuntimeFactsAsync))]
+    public static Task<string[]> GetRuntimeFactsAsync()
+    {
+        Log?.Invoke("GetRuntimeFactsAsync");
 
-		return Task.FromResult(new[]
-		{
-			$".NET {Environment.Version}",
-			$"{RuntimeInformation.OSDescription} ({RuntimeInformation.ProcessArchitecture})",
-			$"{Environment.ProcessorCount} processors, 64-bit process: {Environment.Is64BitProcess}",
-			$"UTC now {DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)}",
-		});
-	}
+        return Task.FromResult(
+            new[]
+            {
+                $".NET {Environment.Version}",
+                $"{RuntimeInformation.OSDescription} ({RuntimeInformation.ProcessArchitecture})",
+                $"{Environment.ProcessorCount} processors, 64-bit process: {Environment.Is64BitProcess}",
+                $"UTC now {DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)}",
+            }
+        );
+    }
 }

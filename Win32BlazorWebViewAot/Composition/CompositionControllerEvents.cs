@@ -15,50 +15,50 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 internal sealed class CompositionControllerEvents : IDisposable
 {
-	private readonly CoreWebView2CompositionControllerEvents _events;
-	private bool _isDisposed;
+    private readonly CoreWebView2CompositionControllerEvents _events;
+    private bool _isDisposed;
 
-	public CompositionControllerEvents(IComObject<ICoreWebView2CompositionController> controller)
-	{
-		ArgumentNullException.ThrowIfNull(controller);
-		_events = new CoreWebView2CompositionControllerEvents(controller);
-		_events.CursorChanged += OnCursorChanged;
-	}
+    public CompositionControllerEvents(IComObject<ICoreWebView2CompositionController> controller)
+    {
+        ArgumentNullException.ThrowIfNull(controller);
+        _events = new CoreWebView2CompositionControllerEvents(controller);
+        _events.CursorChanged += OnCursorChanged;
+    }
 
-	/// <summary>Raised when the browser wants a different cursor. The argument is the native cursor handle.</summary>
-	public event EventHandler<HCURSOR>? CursorChanged;
+    /// <summary>Raised when the browser wants a different cursor. The argument is the native cursor handle.</summary>
+    public event EventHandler<HCURSOR>? CursorChanged;
 
-	private void OnCursorChanged(object? sender, EventArgs eventArgs)
-	{
-		if (_isDisposed)
-		{
-			return;
-		}
+    private void OnCursorChanged(object? sender, EventArgs eventArgs)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
 
-		try
-		{
-			// The handler's sender is the controller that raised; read its cursor through the same wrapper so no
-			// second COM identity is created for one controller.
-			if (sender is ICoreWebView2CompositionController controller)
-			{
-				CursorChanged?.Invoke(this, controller.Cursor);
-			}
-		}
-		catch (Exception)
-		{
-			// A cursor change racing browser teardown is not worth losing the message loop over.
-		}
-	}
+        try
+        {
+            // The handler's sender is the controller that raised; read its cursor through the same wrapper so no
+            // second COM identity is created for one controller.
+            if (sender is ICoreWebView2CompositionController controller)
+            {
+                CursorChanged?.Invoke(this, controller.Cursor);
+            }
+        }
+        catch (Exception)
+        {
+            // A cursor change racing browser teardown is not worth losing the message loop over.
+        }
+    }
 
-	public void Dispose()
-	{
-		if (_isDisposed)
-		{
-			return;
-		}
+    public void Dispose()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
 
-		_isDisposed = true;
-		_events.CursorChanged -= OnCursorChanged;
-		_events.Dispose();
-	}
+        _isDisposed = true;
+        _events.CursorChanged -= OnCursorChanged;
+        _events.Dispose();
+    }
 }

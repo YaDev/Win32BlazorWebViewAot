@@ -29,29 +29,30 @@ namespace Win32BlazorWebViewAot.BlazorBorderless;
 /// </remarks>
 public static class DotNetBridge
 {
-	/// <summary>Set by <c>Program</c> so an arriving call is visible in the console; that log line is how this sample is verified.</summary>
-	public static Action<string>? Log { get; set; }
+    /// <summary>Set by <c>Program</c> so an arriving call is visible in the console; that log line is how this sample is verified.</summary>
+    public static Action<string>? Log { get; set; }
 
-	/// <summary>Raised for the component that shows the call log, so everything on screen is rendered by Blazor.</summary>
-	public static event Action<string>? InfoReturned;
+    /// <summary>Raised for the component that shows the call log, so everything on screen is rendered by Blazor.</summary>
+    public static event Action<string>? InfoReturned;
 
-	/// <summary>Returns a fact only .NET knows, to prove the value crossed the boundary rather than being invented in JS.</summary>
-	[JSInvokable(nameof(GetAppInfo))]
-	public static string GetAppInfo()
-	{
-		Log?.Invoke("GetAppInfo");
+    /// <summary>Returns a fact only .NET knows, to prove the value crossed the boundary rather than being invented in JS.</summary>
+    [JSInvokable(nameof(GetAppInfo))]
+    public static string GetAppInfo()
+    {
+        Log?.Invoke("GetAppInfo");
 
-		var info = $".NET {Environment.Version} on {RuntimeInformation.OSDescription} ({RuntimeInformation.ProcessArchitecture})";
-		InfoReturned?.Invoke(info);
+        var info =
+            $".NET {Environment.Version} on {RuntimeInformation.OSDescription} ({RuntimeInformation.ProcessArchitecture})";
+        InfoReturned?.Invoke(info);
 
-		return info;
-	}
+        return info;
+    }
 
-	/// <summary>Reports a failed call — a typo in the assembly or method name, or a click before Blazor attached.</summary>
-	[JSInvokable(nameof(ReportBridgeFailure))]
-	public static void ReportBridgeFailure(string message)
-	{
-		Log?.Invoke($"GetAppInfo failed: {message}");
-		InfoReturned?.Invoke($"call failed: {message}");
-	}
+    /// <summary>Reports a failed call — a typo in the assembly or method name, or a click before Blazor attached.</summary>
+    [JSInvokable(nameof(ReportBridgeFailure))]
+    public static void ReportBridgeFailure(string message)
+    {
+        Log?.Invoke($"GetAppInfo failed: {message}");
+        InfoReturned?.Invoke($"call failed: {message}");
+    }
 }

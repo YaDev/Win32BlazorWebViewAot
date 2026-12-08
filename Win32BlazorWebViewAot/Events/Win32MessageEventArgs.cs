@@ -20,23 +20,23 @@ namespace Win32BlazorWebViewAot;
 /// </remarks>
 public sealed class Win32MessageEventArgs(uint message, nint wParam, nint lParam) : EventArgs
 {
-	/// <summary>The window message identifier.</summary>
-	public uint Message { get; } = message;
+    /// <summary>The window message identifier.</summary>
+    public uint Message { get; } = message;
 
-	/// <summary>First message parameter.</summary>
-	public nint WParam { get; } = wParam;
+    /// <summary>First message parameter.</summary>
+    public nint WParam { get; } = wParam;
 
-	/// <summary>Second message parameter.</summary>
-	public nint LParam { get; } = lParam;
+    /// <summary>Second message parameter.</summary>
+    public nint LParam { get; } = lParam;
 
-	/// <summary>
-	/// True once a subscriber has answered. The window then returns <see cref="Result"/> instead of asking Windows.
-	/// </summary>
-	public bool Handled { get; set; }
+    /// <summary>
+    /// True once a subscriber has answered. The window then returns <see cref="Result"/> instead of asking Windows.
+    /// </summary>
+    public bool Handled { get; set; }
 
-	/// <summary>The answer to return, read only when <see cref="Handled"/> is true. Zero by default.</summary>
-	public nint Result { get; set; }
+    /// <summary>The answer to return, read only when <see cref="Handled"/> is true. Zero by default.</summary>
+    public nint Result { get; set; }
 
-	/// <inheritdoc />
-	public override string ToString() => $"0x{Message:X4} (handled: {Handled}, result: {Result})";
+    /// <inheritdoc />
+    public override string ToString() => $"0x{Message:X4} (handled: {Handled}, result: {Result})";
 }

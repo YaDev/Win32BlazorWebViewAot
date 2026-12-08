@@ -11,39 +11,39 @@ namespace Win32BlazorWebViewAot.UnitTests;
 /// </summary>
 public sealed class SystemMenuStateTests
 {
-	[Fact]
-	public void ComputeSystemMenuStates_NormalWindow_EnablesEveryItemExceptRestore()
-	{
-		var states = Win32Window.ComputeSystemMenuStates(isMaximized: false, isMinimized: false);
+    [Fact]
+    public void ComputeSystemMenuStates_NormalWindow_EnablesEveryItemExceptRestore()
+    {
+        var states = Win32Window.ComputeSystemMenuStates(isMaximized: false, isMinimized: false);
 
-		Assert.True(states.Minimize);
-		Assert.True(states.Maximize);
-		Assert.False(states.Restore);
-		Assert.True(states.Move);
-		Assert.True(states.Size);
-	}
+        Assert.True(states.Minimize);
+        Assert.True(states.Maximize);
+        Assert.False(states.Restore);
+        Assert.True(states.Move);
+        Assert.True(states.Size);
+    }
 
-	[Fact]
-	public void ComputeSystemMenuStates_Maximized_KeepsMinimizeAndRestoreEnabled()
-	{
-		var states = Win32Window.ComputeSystemMenuStates(isMaximized: true, isMinimized: false);
+    [Fact]
+    public void ComputeSystemMenuStates_Maximized_KeepsMinimizeAndRestoreEnabled()
+    {
+        var states = Win32Window.ComputeSystemMenuStates(isMaximized: true, isMinimized: false);
 
-		Assert.True(states.Minimize);
-		Assert.False(states.Maximize);
-		Assert.True(states.Restore);
-		Assert.False(states.Move);
-		Assert.False(states.Size);
-	}
+        Assert.True(states.Minimize);
+        Assert.False(states.Maximize);
+        Assert.True(states.Restore);
+        Assert.False(states.Move);
+        Assert.False(states.Size);
+    }
 
-	[Fact]
-	public void ComputeSystemMenuStates_Minimized_DisablesOnlyMinimize()
-	{
-		var states = Win32Window.ComputeSystemMenuStates(isMaximized: false, isMinimized: true);
+    [Fact]
+    public void ComputeSystemMenuStates_Minimized_DisablesOnlyMinimize()
+    {
+        var states = Win32Window.ComputeSystemMenuStates(isMaximized: false, isMinimized: true);
 
-		Assert.False(states.Minimize);
-		Assert.False(states.Maximize);
-		Assert.True(states.Restore);
-		Assert.True(states.Move);
-		Assert.True(states.Size);
-	}
+        Assert.False(states.Minimize);
+        Assert.False(states.Maximize);
+        Assert.True(states.Restore);
+        Assert.True(states.Move);
+        Assert.True(states.Size);
+    }
 }
