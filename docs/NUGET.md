@@ -2,9 +2,10 @@
 
 Hybrid Blazor/Web apps and windows that run under Native AOT.
 
-The package puts a web page — Razor components, plain HTML and JavaScript, React, or Vue — inside a native Win32 window, with direct calls
-between the page and C#. It contains the window classes, the web view host, and the MSBuild assets an application imports. Dependencies are
-`Microsoft.AspNetCore.Components.WebView` and `WebView2Aot` — nothing from WinForms or WPF.
+The package puts a web page — Razor components, plain HTML and JavaScript, React, Angular, Vue, or any other browser-side
+framework — inside a native Win32 window, with direct calls between the page and C#. It contains the window classes, the
+web view host, and the MSBuild assets an application imports. Dependencies are `Microsoft.AspNetCore.Components.WebView`
+and `WebView2Aot` — nothing from WinForms or WPF.
 
 ## How to use
 
@@ -50,7 +51,7 @@ Full documentation — start guide, API reference, and FAQ — lives in the
 ## Reporting issues
 
 Bugs and feature requests are tracked on
-[GitHub Issues](https://github.com/YaDev/Win32AotBlazorWebViewAot/issues).
+[GitHub Issues](https://github.com/YaDev/Win32BlazorWebViewAot/issues).
 
 ## License
 
