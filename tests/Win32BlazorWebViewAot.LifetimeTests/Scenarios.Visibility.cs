@@ -1098,9 +1098,12 @@ internal static partial class Program
 
 	/// <summary>
 	/// Scenario 94: a subclass decides the show step and hears every visibility change. <see cref="Win32Window.Run"/> asks
-	/// <see cref="Win32Window.ShowWindowAtRun"/> whether to put its window on screen, so a subclass can hold it back without an application
-	/// calling <see cref="Win32Window.Hide"/>; <see cref="Win32Window.OnVisibilityChanged"/> then reports both directions, because a subclass that
-	/// waits for something has to stop waiting when the application shows or hides the window itself. A flag on a view-hosting window is built on
+	/// <see cref="Win32Window.ShowWindowAtRun"/> whether to put its window on screen, so a subclass can hold it back without
+	/// an application
+	/// calling <see cref="Win32Window.Hide"/> ; <see cref="Win32Window.OnVisibilityChanged"/> then reports both directions,
+	/// because a subclass that
+	/// waits for something has to stop waiting when the application shows or hides the window itself. A flag on a view-hosting
+	/// window is built on
 	/// these two hooks.
 	/// </summary>
 	private static void SubclassDecidesTheShowStep(IServiceProvider services, int delay)
@@ -1155,7 +1158,8 @@ internal static partial class Program
 			// Run() asked once, and obeyed the answer: a subclass that refuses the show step keeps the window off screen on its own.
 			if (window.ShowAtRunCalls != 1)
 			{
-				throw new InvalidOperationException($"Run() should consult ShowWindowAtRun() exactly once, got {window.ShowAtRunCalls}.");
+				throw new InvalidOperationException(
+					$"Run() should consult ShowWindowAtRun() exactly once, got {window.ShowAtRunCalls}.");
 			}
 
 			if (Functions.IsWindowVisible(window.Handle))
@@ -1169,7 +1173,10 @@ internal static partial class Program
 				throw new InvalidOperationException("The loop's queue refused the show, so it could not be tested.");
 			}
 
-			WaitFor(() => window.Visibility.Contains("shown", StringComparison.Ordinal), TimeSpan.FromSeconds(30), "the hook to record a show");
+			WaitFor(
+				() => window.Visibility.Contains("shown", StringComparison.Ordinal),
+				TimeSpan.FromSeconds(30),
+				"the hook to record a show");
 
 			if (!Functions.IsWindowVisible(window.Handle))
 			{
@@ -1182,7 +1189,10 @@ internal static partial class Program
 				throw new InvalidOperationException("The loop's queue refused the hide, so it could not be tested.");
 			}
 
-			WaitFor(() => window.Visibility.Contains("hidden", StringComparison.Ordinal), TimeSpan.FromSeconds(30), "the hook to record a hide");
+			WaitFor(
+				() => window.Visibility.Contains("hidden", StringComparison.Ordinal),
+				TimeSpan.FromSeconds(30),
+				"the hook to record a hide");
 
 			if (Functions.IsWindowVisible(window.Handle))
 			{
@@ -1217,7 +1227,106 @@ internal static partial class Program
 	}
 
 	/// <summary>
-	/// A window that refuses the show step and records what it was asked. The two readings are published under a lock because the harness reads
+	/// Scenario 95: a page that finishes loading while its window is off screen still reports that load. The browser stops
+	/// producing frames
+	/// for windows nobody draws, so a signal built on painting could never arrive here — the document's own lifecycle events
+	/// can, and that is
+	/// what lets a window be held back until its page is there. The reading is taken inside the handler: it has to show that
+	/// the report
+	/// arrived while Windows still said the window was hidden.
+	/// </summary>
+	private static void HiddenPageReportsItsLoadFinished(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		BlazorWebViewWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+		(bool IsSuccess, bool WasVisible)? finished = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new BlazorWebViewWindow("Win32BlazorWebViewAot.LifetimeTests load signal while hidden");
+					Configure(window.View, services, delay);
+
+					// Wired before the window is held back: what is being proven is delivery to a window that is off screen.
+					window.View.NavigationFinished += isSuccess => finished = (isSuccess, Functions.IsWindowVisible(window.Handle));
+
+					// Nothing shows this window, so only the page's own report can end the wait.
+					window.Hide();
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (queue is null)
+			{
+				throw new InvalidOperationException("The worker never published its queue.");
+			}
+
+			WaitFor(() => finished is not null, TimeSpan.FromSeconds(60), "the page of a hidden window to report its load");
+
+			// A successful load, reported while the window was still off screen: the signal does not depend on drawn frames.
+			if (finished != (true, false))
+			{
+				throw new InvalidOperationException(
+					$"A hidden page should report a successful load while Windows still reports it hidden, got success " +
+					$"{finished?.IsSuccess} with visible {finished?.WasVisible}.");
+			}
+
+			// The page really did come up: a document that failed fast would satisfy the reading above without proving delivery.
+			WaitFor(() => BackgroundWorkState.Started >= 1, TimeSpan.FromSeconds(90), "the hidden page to render its component");
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// A window that refuses the show step and records what it was asked. The two readings are published under a lock because
+	/// the harness reads
 	/// them from its own thread while the window's thread writes them.
 	/// </summary>
 	private sealed class VisibilityProbeWindow(string title) : Win32Window(title)

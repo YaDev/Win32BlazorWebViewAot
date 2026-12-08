@@ -283,6 +283,26 @@ public class BlazorWebView : IAsyncDisposable
 	/// <summary><see langword="true"/> while the start-up paint gate holds this view's browser off screen.</summary>
 	internal bool IsPaintGated => _compositionHost.IsPaintGated;
 
+	/// <summary>
+	/// Raised when a navigation of this view ends, with the browser's verdict: <see langword="true"/> once the page has
+	/// loaded,
+	/// <see langword="false"/> when loading stopped with an error. Fires for every navigation, including one started by hand,
+	/// and on the
+	/// window's own thread — the browser raises its events there. Not application API; a window holding itself back until its
+	/// page exists
+	/// listens here.
+	/// </summary>
+	internal event Action<bool>? NavigationFinished;
+
+	/// <summary>
+	/// Raised when starting this view gave up, before any navigation could finish — no host page to serve, no browser to
+	/// create. A window
+	/// waiting for a page has to stop waiting on that too, because an error the user can see is better than no window at all.
+	/// Not
+	/// application API.
+	/// </summary>
+	internal event Action? StartFailed;
+
 	/// <summary><see langword="true"/> once disposal has started.</summary>
 	public bool IsDisposed => _disposeTask is not null;
 
@@ -372,6 +392,11 @@ public class BlazorWebView : IAsyncDisposable
 		}
 		catch
 		{
+			// Reported before the teardown: anything waiting on this page has to learn that none is coming, so a window holding
+			// itself
+			// back can show itself rather than wait for a load that will never happen.
+			StartFailed?.Invoke();
+
 			// Cleared after the teardown rather than before it: while the browser is coming down this task is still the attempt
 			// in flight, so a concurrent StartWebViewAsync returns it instead of starting a competing one.
 			await ResetAfterFailedStartAsync().ConfigureAwait(true);
@@ -399,6 +424,7 @@ public class BlazorWebView : IAsyncDisposable
 			if (manager is not null)
 			{
 				manager.BrowserProcessFailed -= HandleBrowserProcessFailed;
+				manager.NavigationFinished -= HandleNavigationFinished;
 
 				try
 				{
@@ -500,6 +526,7 @@ public class BlazorWebView : IAsyncDisposable
 
 		_manager = manager;
 		manager.BrowserProcessFailed += HandleBrowserProcessFailed;
+		manager.NavigationFinished += HandleNavigationFinished;
 
 		// Armed here rather than in the host's constructor, so a view that never starts holds nothing back. The gate goes up before
 		// the browser exists: InitializeAsync is what creates it and attaches its render target, and ApplyVisibility writes the
@@ -749,6 +776,12 @@ public class BlazorWebView : IAsyncDisposable
 			component => component.AddToWebViewManagerAsync(manager),
 			component => component.RemoveFromWebViewManagerAsync(manager),
 			_dispatcher.ReportUnawaitedFailure);
+
+	/// <summary>
+	/// Passes the browser's report that a navigation ended on to whoever is waiting for this view's page — see
+	/// <see cref="NavigationFinished"/> .
+	/// </summary>
+	private void HandleNavigationFinished(bool isSuccess) => NavigationFinished?.Invoke(isSuccess);
 
 	private void HandleBrowserProcessFailed(BrowserProcessFailedEventArgs args)
 	{

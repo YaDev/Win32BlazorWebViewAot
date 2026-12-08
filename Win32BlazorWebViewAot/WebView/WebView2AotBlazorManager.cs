@@ -184,6 +184,7 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		_webViewEvents = new CoreWebView2Events(webView);
 		_webViewEvents.WebResourceRequested += OnWebResourceRequested;
 		_webViewEvents.NavigationStarting += OnNavigationStarting;
+		_webViewEvents.NavigationCompleted += OnNavigationCompleted;
 		_webViewEvents.NewWindowRequested += OnNewWindowRequested;
 		_webViewEvents.ProcessFailed += OnProcessFailed;
 
@@ -469,6 +470,24 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		CompletePendingJsCall(message);
 
 		MessageReceived(source, message);
+	}
+
+	/// <summary>
+	/// Raised when a navigation ends, carrying the browser's own verdict. The view turns this into its signal; nothing here
+	/// decides
+	/// policy. A load that failed is still an ending, and anything waiting for one has to hear about it either way.
+	/// </summary>
+	internal event Action<bool>? NavigationFinished;
+
+	private void OnNavigationCompleted(object? sender, ICoreWebView2NavigationCompletedEventArgs eventArgs)
+	{
+		if (_isDisposed)
+		{
+			return;
+		}
+
+		// IsSuccess alone: the status code lives on ICoreWebView2NavigationCompletedEventArgs2, and an ending needs no more.
+		NavigationFinished?.Invoke(eventArgs.IsSuccess);
 	}
 
 	/// <summary>
