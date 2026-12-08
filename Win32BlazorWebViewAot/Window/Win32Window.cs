@@ -35,9 +35,9 @@ public partial class Win32Window : IDisposable
 	/// <remarks>
 	/// <para>
 	/// Set it to <see langword="false"/> before creating any window when the process sets its own awareness — through an
-	/// application manifest that declares <c>dpiAwareness</c>, or a <c>SetProcessDpiAwarenessContext</c> call at startup. Only the
-	/// first such call takes effect and later ones fail, so a library attempt arriving second fails quietly. The switch records that
-	/// decision in code instead of leaving it to call order.
+	/// application manifest that declares <c>dpiAwareness</c>, or a <c>SetProcessDpiAwarenessContext</c> call at startup. Only
+	/// the first such call takes effect and later ones fail, so a library attempt arriving second fails quietly. The switch
+	/// records that decision in code instead of leaving it to call order.
 	/// </para>
 	/// <para>
 	/// Process-wide and irreversible once a window exists: changing it afterwards cannot undo the value the first call set, so
@@ -62,12 +62,13 @@ public partial class Win32Window : IDisposable
 
 	private bool _closeRequested;
 
-	// The show state last reported by WM_SIZE. StateChanged fires on a change of this value, not on every step of a border drag.
+	// The show state last reported by WM_SIZE. StateChanged fires on a change of this value, not on every step of a border
+	// drag.
 	private WindowShowState _showState;
 
 	/// <summary>
-	/// Whether <see cref="Run"/> should still put this window on screen. Only <see cref="Show"/> and <see cref="Hide"/> write it, so the
-	/// last of those calls before <see cref="Run"/> is what decides; after that the value is never read again.
+	/// Whether <see cref="Run"/> should still put this window on screen. Only <see cref="Show"/> and <see cref="Hide"/> write
+	/// it, so the last of those calls before <see cref="Run"/> is what decides; after that the value is never read again.
 	/// </summary>
 	private bool _showAtRun = true;
 
@@ -83,12 +84,14 @@ public partial class Win32Window : IDisposable
 	/// <param name="title">The caption (taskbar text and Alt+Tab label).</param>
 	/// <param name="style">
 	/// Window styles; defaults to <see cref="WindowStyles.TitleBar"/>, so Windows draws a normal title bar. Pass
-	/// <see cref="WindowStyles.Borderless"/> (or use <see cref="BorderlessWin32Window"/>) to give the page the whole
-	/// window. The chrome-dependent message handling follows this value — see <see cref="Chrome"/>.
+	/// <see cref="WindowStyles.Borderless"/> (or use <see cref="BorderlessWin32Window"/>) to give the page the whole window.
+	/// The chrome-dependent message handling follows this value — see <see cref="Chrome"/>.
 	/// </param>
 	/// <param name="extendedStyle">Extended styles; defaults to <c>WS_EX_NOREDIRECTIONBITMAP</c>.</param>
-	/// <param name="rect">Initial window rectangle in physical pixels, or <see langword="null"/> for the system default position.</param>
-	/// <exception cref="InvalidOperationException">The calling thread is not STA, or the window could not be created.</exception>
+	/// <param name="rect">Initial window rectangle in physical pixels, or <see langword="null"/> for the system default
+	/// position.</param>
+	/// <exception cref="InvalidOperationException">The calling thread is not STA, or the window could not be
+	/// created.</exception>
 	public Win32Window(
 		string? title = null,
 		WINDOW_STYLE style = WindowStyles.TitleBar,
@@ -294,9 +297,9 @@ public partial class Win32Window : IDisposable
 	}
 
 	/// <summary>
-	/// The window rectangle in screen coordinates, in physical pixels — the same unit as the constructor's <c>rect</c>. Assigning moves
-	/// and resizes the window in one call, restoring it first when maximized. As with <see cref="Width"/>, the interactive limits do not
-	/// bound a rectangle set from code.
+	/// The window rectangle in screen coordinates, in physical pixels — the same unit as the constructor's <c>rect</c>.
+	/// Assigning moves and resizes the window in one call, restoring it first when maximized. As with <see cref="Width"/>, the
+	/// interactive limits do not bound a rectangle set from code.
 	/// </summary>
 	/// <exception cref="ObjectDisposedException">The window has been destroyed.</exception>
 	public RECT WindowRect
@@ -343,10 +346,11 @@ public partial class Win32Window : IDisposable
 	public bool IsDisposed => _isDisposed;
 
 	/// <summary>
-	/// Shows the window, creating its visual on first use. Call it at any point from the window's own thread — before <see cref="Run"/>,
-	/// while the loop is turning, or again after a <see cref="Hide"/>.
+	/// Shows the window, creating its visual on first use. Call it at any point from the window's own thread — before
+	/// <see cref="Run"/>, while the loop is turning, or again after a <see cref="Hide"/>.
 	/// </summary>
-	/// <exception cref="InvalidOperationException">Called from a thread other than the one that created the window.</exception>
+	/// <exception cref="InvalidOperationException">Called from a thread other than the one that created the
+	/// window.</exception>
 	public void Show()
 	{
 		ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -358,13 +362,16 @@ public partial class Win32Window : IDisposable
 
 		// A hidden browser keeps rendering into a surface nobody sees; the host needs to know either way.
 		_composition?.SetWindowVisible(true);
+
+		OnVisibilityChanged(true);
 	}
 
 	/// <summary>
-	/// Hides the window without destroying it. Calling it before <see cref="Run"/> also means "do not show me yet", which is how a tray
-	/// application or a splash screen that should stay off screen starts its page anyway.
+	/// Hides the window without destroying it. Calling it before <see cref="Run"/> also means "do not show me yet", which is
+	/// how a tray application or a splash screen that should stay off screen starts its page anyway.
 	/// </summary>
-	/// <exception cref="InvalidOperationException">Called from a thread other than the one that created the window.</exception>
+	/// <exception cref="InvalidOperationException">Called from a thread other than the one that created the
+	/// window.</exception>
 	public void Hide()
 	{
 		ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -373,6 +380,8 @@ public partial class Win32Window : IDisposable
 		_ = Native.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_HIDE);
 		IsVisible = false;
 		_composition?.SetWindowVisible(false);
+
+		OnVisibilityChanged(false);
 	}
 
 	/// <summary>Minimizes the window.</summary>
@@ -399,10 +408,11 @@ public partial class Win32Window : IDisposable
 	/// </summary>
 	/// <returns>The exit code carried by <c>WM_QUIT</c>, or <c>-1</c> if <c>GetMessageW</c> failed.</returns>
 	/// <remarks>
-	/// The window is shown first unless the application called <see cref="Hide"/> more recently than <see cref="Show"/>, so an application
-	/// that does not care when the window appears has nothing to remember. Showing happens before the first message is taken, which is what
-	/// makes it useful: a web view starts at <see cref="OnConstructed"/> during that first pass, and needs a visible HWND to size its visual
-	/// against rather than an invisible one.
+	/// The window is shown first unless the application called <see cref="Hide"/> more recently than <see cref="Show"/>, so an
+	/// application that does not care when the window appears has nothing to remember. Showing happens before the first
+	/// message is taken, which is what makes it useful: a web view starts at <see cref="OnConstructed"/> during that first
+	/// pass, and needs a visible HWND to size its visual against rather than an invisible one. A subclass may refuse that show
+	/// step instead — see <see cref="ShowWindowAtRun"/>.
 	/// <para>
 	/// Returning also ends this thread's <see cref="Win32MessageQueue"/>: nothing can run on a queue whose pump is gone, so
 	/// completing it turns a later post into <see cref="Win32DispatcherException"/> instead of work that waits forever. A host
@@ -415,7 +425,7 @@ public partial class Win32Window : IDisposable
 
 		try
 		{
-			if (ShouldShowAtRun(_showAtRun, IsVisible))
+			if (ShowWindowAtRun())
 			{
 				Show();
 			}
@@ -431,10 +441,29 @@ public partial class Win32Window : IDisposable
 	}
 
 	/// <summary>
-	/// The rule behind <see cref="Run"/> showing its window: the application's last visibility call asked for it, and Windows is not already
-	/// showing it. Kept apart from <see cref="Run"/> because that part needs a live handle while this part is a decision.
+	/// The rule behind <see cref="Run"/> showing its window: the application's last visibility call asked for it, and Windows
+	/// is not already showing it. Kept apart from <see cref="Run"/> because that part needs a live handle while this part is a
+	/// decision.
 	/// </summary>
 	internal static bool ShouldShowAtRun(bool showRequested, bool isVisible) => showRequested && !isVisible;
+
+	/// <summary>
+	/// The step <see cref="Run"/> takes to decide whether to show its window. The default is the rule in
+	/// <see cref="ShouldShowAtRun(bool, bool)">the static form</see>: the application's last visibility call wins. A subclass
+	/// overrides it to hold the window back on its own terms — returning <see langword="false"/> means nothing is shown until
+	/// somebody calls <see cref="Show"/>.
+	/// </summary>
+	protected virtual bool ShowWindowAtRun() => ShouldShowAtRun(_showAtRun, IsVisible);
+
+	/// <summary>
+	/// Reports a visibility change after it has happened: <see langword="true"/> at the end of <see cref="Show"/>,
+	/// <see langword="false"/> at the end of <see cref="Hide"/>. A subclass that is waiting for something uses this to stop
+	/// waiting — an application that shows or hides the window itself has taken over, and its call should not be contradicted
+	/// later.
+	/// </summary>
+	protected virtual void OnVisibilityChanged(bool isVisible)
+	{
+	}
 
 	private int PumpUntilQuit()
 	{
@@ -458,22 +487,22 @@ public partial class Win32Window : IDisposable
 	}
 
 	/// <summary>
-	/// Whether a message can carry text or a traversal command — the case where a composition-hosted browser must receive it before
-	/// <c>TranslateMessage</c>. The span covers WM_KEYFIRST (0x0100) .. WM_UNICHAR (0x0109) and the IME messages 0x010D..0x010F; pointer
-	/// input reaches a composition host through its own forwarding, so offering mouse, paint or timer messages adds one COM call per
-	/// message that cannot change the result.
+	/// Whether a message can carry text or a traversal command — the case where a composition-hosted browser must receive it
+	/// before <c>TranslateMessage</c>. The span covers WM_KEYFIRST (0x0100) .. WM_UNICHAR (0x0109) and the IME messages
+	/// 0x010D..0x010F; pointer input reaches a composition host through its own forwarding, so offering mouse, paint or timer
+	/// messages adds one COM call per message that cannot change the result.
 	/// </summary>
 	internal static bool NeedsBrowserAccelerator(uint messageId) => messageId is >= 0x0100 and <= 0x010F;
 
 	/// <summary>
-	/// Offers a message to the browser owning its target window, translates it unless that consumed it, then dispatches it. Messages the
-	/// browser handled are dispatched as well, because its own window procedure has to receive them too.
+	/// Offers a message to the browser owning its target window, translates it unless that consumed it, then dispatches it.
+	/// Messages the browser handled are dispatched as well, because its own window procedure has to receive them too.
 	/// </summary>
 	/// <param name="message">The message as retrieved from the queue.</param>
 	/// <param name="fallbackOwner">
-	/// The window used when the routing table has no entry for the message's own handle. The first offer goes to the window a message names,
-	/// not to whichever window <see cref="Run"/> was called on: one loop takes every message of the thread, so offering them all to one
-	/// browser would leave a second window without its accelerators.
+	/// The window used when the routing table has no entry for the message's own handle. The first offer goes to the window a
+	/// message names, not to whichever window <see cref="Run"/> was called on: one loop takes every message of the thread, so
+	/// offering them all to one browser would leave a second window without its accelerators.
 	/// </param>
 	internal static void TranslateAndDispatch(MSG message, Win32Window? fallbackOwner = null)
 	{

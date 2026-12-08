@@ -61,7 +61,7 @@ internal static int Main()
 | Path | Contents |
 |---|---|
 | `Win32BlazorWebViewAot/` | The library and the MSBuild assets imported by consuming projects |
-| `samples/` | Six runnable apps — Blazor, HTML + JS, React, Vue — each with a native or page-drawn title bar |
+| `samples/` | Seven runnable apps — Blazor, HTML + JS, React, Vue — each with a native or page-drawn title bar |
 | `tests/` | Unit tests, plus real-window lifetime tests |
 | `docs/` | Start guide, API reference, FAQ, changelog, package notes |
 | `Win32BlazorWebViewAot.slnx` | Solution covering the library, samples, and tests |
@@ -73,6 +73,7 @@ Samples reference the library by project path rather than as a published package
 ```powershell
 dotnet run --project samples/Win32BlazorWebViewAot.Blazor            # Blazor app, Windows draws the title bar
 dotnet run --project samples/Win32BlazorWebViewAot.BlazorBorderless  # Blazor app, page draws its own title bar
+dotnet run --project samples/Win32BlazorWebViewAot.BlazorSplash      # Blazor app, splash screen until the page loads
 dotnet run --project samples/Win32BlazorWebViewAot.Html              # HTML + JS, native title bar
 dotnet run --project samples/Win32BlazorWebViewAot.HtmlBorderless    # HTML + JS, page-drawn title bar
 dotnet run --project samples/Win32BlazorWebViewAot.React             # React + TypeScript, page-drawn title bar

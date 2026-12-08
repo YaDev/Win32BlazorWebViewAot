@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **A window no longer opens as an empty white rectangle.** A page takes a moment before it draws anything, and that gap
+showed the browser's own white background — about 0.4 seconds of it on a sample window, measured frame by frame. The
+browser is now held out of the composition tree until its first frame arrives, so the gap shows the window's background
+color instead. This changes what a window looks like at start-up; `window.View.HideUntilFirstPaint = false` restores the
+earlier behavior. A page that never paints is released by `FirstPaintTimeoutMs` (default 3000 ms), so nothing stays
+covered for as long as the window is open. See [API.md](API.md#the-view).
+
+### Added
+- **A window can stay off screen until its page is ready.** `HideUntilReady` on `BlazorWebViewWindow` and
+`BorderlessBlazorWebViewWindow` skips the show step of `Run()`, so an empty window never reaches the screen. The window
+appears when the page reports its load finished — a load that ends with an error reveals it too — or after
+`ReadyTimeoutMs` (default 5000 ms), whichever comes first; `0` or less removes that limit. A start that fails before a
+browser exists also reveals the window, so an error state is visible rather than absent. Showing or hiding the window by
+hand ends the wait, and visibility then follows the application. See [API.md](API.md#windows).
+- **A color for the start-up gap.** `BlazorWebView.BackgroundColor`, and the same property on `BlazorWebViewWindow` and
+`BorderlessBlazorWebViewWindow`, typed as the new `WebViewColor` (`R`, `G`, `B`, `A`). Naming the page's own color means
+start-up never shows a color the application does not use. Left unset, it follows Windows' light or dark app mode — white,
+or RGB(32, 32, 32). The color also goes to the browser, so it shows wherever a page paints nothing.
+See [API.md](API.md#the-view).
+- **A splash screen sample.** `samples/Win32BlazorWebViewAot.BlazorSplash` starts with a small caption-less window
+that paints its own logo, then swaps it for the main window at the moment that window's page is ready —
+`HideUntilReady`, plus an override of `OnVisibilityChanged` to close the splash.
+
 ## v1.2.0
 
 ### Breaking changes

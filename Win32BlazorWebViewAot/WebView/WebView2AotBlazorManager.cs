@@ -22,16 +22,24 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 
 	private static readonly Uri AppOriginUri = new($"https://{AppHostAddress}/");
 
+	// Reserved message text: the page posts it once a frame has been drawn, which is what opens the start-up paint gate. No
+	// Blazor frame and no application message uses this text, so receiving it means exactly one thing.
+	private const string FirstPaintMessage = "win:first-paint";
+
 	// blazor.webview.js talks to `window.external`; WebView2 exposes `window.chrome.webview`. This is the whole adapter.
+	// The two nested requestAnimationFrame calls are the paint signal: the inner one runs after the renderer has produced a frame,
+	// so its message means content reached the screen rather than that script ran.
 	private const string BlazorWebViewAdapterScript = """
 		window.external = {
 			sendMessage: message => {
 				window.chrome.webview.postMessage(message);
-			},
+		},
 			receiveMessage: callback => {
 				window.chrome.webview.addEventListener('message', e => callback(e.data));
 			}
 		};
+		requestAnimationFrame(() => requestAnimationFrame(
+			() => window.chrome.webview.postMessage("win:first-paint")));
 		""";
 
 	// HRESULT_FROM_WIN32(ERROR_INVALID_STATE): what every WebView2 call returns once the browser has been closed,
@@ -176,6 +184,7 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 		_webViewEvents = new CoreWebView2Events(webView);
 		_webViewEvents.WebResourceRequested += OnWebResourceRequested;
 		_webViewEvents.NavigationStarting += OnNavigationStarting;
+		_webViewEvents.NavigationCompleted += OnNavigationCompleted;
 		_webViewEvents.NewWindowRequested += OnNewWindowRequested;
 		_webViewEvents.ProcessFailed += OnProcessFailed;
 
@@ -450,9 +459,35 @@ internal sealed class WebView2AotBlazorManager : WebViewManager
 			return;
 		}
 
+		// The paint signal belongs to the gate alone. It is not a Blazor frame and it never reaches an application handler; sending
+		// it again from a later document changes nothing because opening the gate twice has no second effect.
+		if (message == FirstPaintMessage)
+		{
+			_host.ReleasePaintGate();
+			return;
+		}
+
 		CompletePendingJsCall(message);
 
 		MessageReceived(source, message);
+	}
+
+	/// <summary>
+	/// Raised when a navigation ends, carrying the browser's own verdict. The view turns this into its signal; nothing here
+	/// decides
+	/// policy. A load that failed is still an ending, and anything waiting for one has to hear about it either way.
+	/// </summary>
+	internal event Action<bool>? NavigationFinished;
+
+	private void OnNavigationCompleted(object? sender, ICoreWebView2NavigationCompletedEventArgs eventArgs)
+	{
+		if (_isDisposed)
+		{
+			return;
+		}
+
+		// IsSuccess alone: the status code lives on ICoreWebView2NavigationCompletedEventArgs2, and an ending needs no more.
+		NavigationFinished?.Invoke(eventArgs.IsSuccess);
 	}
 
 	/// <summary>
