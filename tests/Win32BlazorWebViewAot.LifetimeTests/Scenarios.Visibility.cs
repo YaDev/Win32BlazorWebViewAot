@@ -1065,7 +1065,7 @@ internal static partial class Program
 
 			// Changing the color after start-up is allowed: it repaints what was named before the window appeared.
 			if (!queue.TryPost(() => window!.BackgroundColor = lateBackdrop) ||
-				!queue.TryPost(() => lateColor = window.View.BackgroundColor))
+				!queue.TryPost(() => lateColor = window!.View.BackgroundColor))
 			{
 				throw new InvalidOperationException("The loop's queue refused the second color, so it could not be tested.");
 			}
