@@ -358,6 +358,8 @@ public partial class Win32Window : IDisposable
 
 		// A hidden browser keeps rendering into a surface nobody sees; the host needs to know either way.
 		_composition?.SetWindowVisible(true);
+
+		OnVisibilityChanged(true);
 	}
 
 	/// <summary>
@@ -373,6 +375,8 @@ public partial class Win32Window : IDisposable
 		_ = Native.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_HIDE);
 		IsVisible = false;
 		_composition?.SetWindowVisible(false);
+
+		OnVisibilityChanged(false);
 	}
 
 	/// <summary>Minimizes the window.</summary>
@@ -402,7 +406,7 @@ public partial class Win32Window : IDisposable
 	/// The window is shown first unless the application called <see cref="Hide"/> more recently than <see cref="Show"/>, so an application
 	/// that does not care when the window appears has nothing to remember. Showing happens before the first message is taken, which is what
 	/// makes it useful: a web view starts at <see cref="OnConstructed"/> during that first pass, and needs a visible HWND to size its visual
-	/// against rather than an invisible one.
+	/// against rather than an invisible one. A subclass may refuse that show step instead — see <see cref="ShowWindowAtRun"/>.
 	/// <para>
 	/// Returning also ends this thread's <see cref="Win32MessageQueue"/>: nothing can run on a queue whose pump is gone, so
 	/// completing it turns a later post into <see cref="Win32DispatcherException"/> instead of work that waits forever. A host
@@ -415,7 +419,7 @@ public partial class Win32Window : IDisposable
 
 		try
 		{
-			if (ShouldShowAtRun(_showAtRun, IsVisible))
+			if (ShowWindowAtRun())
 			{
 				Show();
 			}
@@ -435,6 +439,23 @@ public partial class Win32Window : IDisposable
 	/// showing it. Kept apart from <see cref="Run"/> because that part needs a live handle while this part is a decision.
 	/// </summary>
 	internal static bool ShouldShowAtRun(bool showRequested, bool isVisible) => showRequested && !isVisible;
+
+	/// <summary>
+	/// The step <see cref="Run"/> takes to decide whether to show its window. The default is the rule in
+	/// <see cref="ShouldShowAtRun(bool, bool)">the static form</see>: the application's last visibility call wins. A subclass overrides it to hold
+	/// the window back on its own terms — returning <see langword="false"/> means nothing is shown until somebody calls
+	/// <see cref="Show"/>.
+	/// </summary>
+	protected virtual bool ShowWindowAtRun() => ShouldShowAtRun(_showAtRun, IsVisible);
+
+	/// <summary>
+	/// Reports a visibility change after it has happened: <see langword="true"/> at the end of <see cref="Show"/>, <see langword="false"/> at the
+	/// end of <see cref="Hide"/>. A subclass that is waiting for something uses this to stop waiting — an application that shows or hides the
+	/// window itself has taken over, and its call should not be contradicted later.
+	/// </summary>
+	protected virtual void OnVisibilityChanged(bool isVisible)
+	{
+	}
 
 	private int PumpUntilQuit()
 	{

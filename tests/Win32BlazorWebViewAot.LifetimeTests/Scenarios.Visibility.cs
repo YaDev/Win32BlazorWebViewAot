@@ -1096,6 +1096,184 @@ internal static partial class Program
 		}
 	}
 
+	/// <summary>
+	/// Scenario 94: a subclass decides the show step and hears every visibility change. <see cref="Win32Window.Run"/> asks
+	/// <see cref="Win32Window.ShowWindowAtRun"/> whether to put its window on screen, so a subclass can hold it back without an application
+	/// calling <see cref="Win32Window.Hide"/>; <see cref="Win32Window.OnVisibilityChanged"/> then reports both directions, because a subclass that
+	/// waits for something has to stop waiting when the application shows or hides the window itself. A flag on a view-hosting window is built on
+	/// these two hooks.
+	/// </summary>
+	private static void SubclassDecidesTheShowStep(IServiceProvider services, int delay)
+	{
+		using var ready = new ManualResetEventSlim(false);
+		using var settled = new ManualResetEventSlim(false);
+
+		VisibilityProbeWindow? window = null;
+		Win32MessageQueue? queue = null;
+		Action? close = null;
+		Exception? threadError = null;
+
+		var worker = new Thread(
+			() =>
+			{
+				try
+				{
+					window = new VisibilityProbeWindow("Win32BlazorWebViewAot.LifetimeTests visibility hooks");
+
+					queue = Win32MessageQueue.GetOrCreateForCurrentThread();
+					close = window.Close;
+					ready.Set();
+
+					_ = window.Run();
+				}
+				catch (Exception exception)
+				{
+					threadError = exception;
+				}
+
+				settled.Set();
+			});
+
+		worker.SetApartmentState(ApartmentState.STA);
+		worker.IsBackground = true;
+		worker.Start();
+
+		try
+		{
+			if (!ready.Wait(TimeSpan.FromSeconds(60)))
+			{
+				throw new InvalidOperationException($"The worker never reached Run(): {threadError?.Message ?? "no exception"}.");
+			}
+
+			Pump.For(TimeSpan.FromSeconds(3));
+
+			if (window is null)
+			{
+				throw new InvalidOperationException("The worker never created its window.");
+			}
+
+			// Run() asked once, and obeyed the answer: a subclass that refuses the show step keeps the window off screen on its own.
+			if (window.ShowAtRunCalls != 1)
+			{
+				throw new InvalidOperationException($"Run() should consult ShowWindowAtRun() exactly once, got {window.ShowAtRunCalls}.");
+			}
+
+			if (Functions.IsWindowVisible(window.Handle))
+			{
+				throw new InvalidOperationException("A window whose subclass refused the show step should stay off screen.");
+			}
+
+			// Showing reports itself through the hook, and Windows agrees that the window is on screen.
+			if (queue is null || !queue.TryPost(window.Show))
+			{
+				throw new InvalidOperationException("The loop's queue refused the show, so it could not be tested.");
+			}
+
+			WaitFor(() => window.Visibility.Contains("shown", StringComparison.Ordinal), TimeSpan.FromSeconds(30), "the hook to record a show");
+
+			if (!Functions.IsWindowVisible(window.Handle))
+			{
+				throw new InvalidOperationException("Show() should put the window on screen.");
+			}
+
+			// Hiding reports itself too: a hook that only fires when showing would leave a waiting subclass waiting.
+			if (!queue.TryPost(window.Hide))
+			{
+				throw new InvalidOperationException("The loop's queue refused the hide, so it could not be tested.");
+			}
+
+			WaitFor(() => window.Visibility.Contains("hidden", StringComparison.Ordinal), TimeSpan.FromSeconds(30), "the hook to record a hide");
+
+			if (Functions.IsWindowVisible(window.Handle))
+			{
+				throw new InvalidOperationException("Hide() should take the window off screen.");
+			}
+
+			// One Run(), one show step, and both visibility calls in the order they happened.
+			if (window.ShowAtRunCalls != 1 || window.Visibility != "shown,hidden")
+			{
+				throw new InvalidOperationException(
+					$"The show step should be consulted once and the hook should report both changes in order, got " +
+					$"{window.ShowAtRunCalls} consults and {window.Visibility}.");
+			}
+		}
+		finally
+		{
+			if (queue is not null && close is not null)
+			{
+				_ = queue.TryPost(close);
+			}
+		}
+
+		if (!settled.Wait(TimeSpan.FromSeconds(60)))
+		{
+			throw new InvalidOperationException("The worker never finished its message loop.");
+		}
+
+		if (threadError is not null)
+		{
+			throw new InvalidOperationException($"The worker thread failed: {threadError}");
+		}
+	}
+
+	/// <summary>
+	/// A window that refuses the show step and records what it was asked. The two readings are published under a lock because the harness reads
+	/// them from its own thread while the window's thread writes them.
+	/// </summary>
+	private sealed class VisibilityProbeWindow(string title) : Win32Window(title)
+	{
+		private readonly object _gate = new();
+
+		private int _showAtRunCalls;
+
+		private readonly List<string> _visibility = [];
+
+		/// <summary>The answer this subclass gives: do not show me when the loop starts.</summary>
+		protected override bool ShowWindowAtRun()
+		{
+			lock (_gate)
+			{
+				_showAtRunCalls++;
+			}
+
+			return false;
+		}
+
+		protected override void OnVisibilityChanged(bool isVisible)
+		{
+			base.OnVisibilityChanged(isVisible);
+
+			lock (_gate)
+			{
+				_visibility.Add(isVisible ? "shown" : "hidden");
+			}
+		}
+
+		/// <summary>How many times <see cref="Win32Window.Run"/> asked this window whether to show.</summary>
+		public int ShowAtRunCalls
+		{
+			get
+			{
+				lock (_gate)
+				{
+					return _showAtRunCalls;
+				}
+			}
+		}
+
+		/// <summary>The visibility changes, in the order they happened — <c>"shown,hidden"</c>.</summary>
+		public string Visibility
+		{
+			get
+			{
+				lock (_gate)
+				{
+					return string.Join(',', _visibility);
+				}
+			}
+		}
+	}
+
 	/// <summary>Reads the three answers that describe the paint gate. Always called on the window's own thread: the controller belongs to
 	/// that apartment, so a read from the harness thread would be unsupported rather than proof.</summary>
 	private static (bool App, bool Browser, bool Gated) ReadGateState(BlazorWebView view) =>
