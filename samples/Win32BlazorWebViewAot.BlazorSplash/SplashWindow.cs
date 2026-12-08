@@ -13,7 +13,7 @@ using Native = DirectN.Functions;
 namespace Win32BlazorWebViewAot.BlazorSplash;
 
 /// <summary>
-/// A small borderless window that paints a logo while the main window's page is still loading.
+/// A small window that paints a logo while the main window's page is still loading.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -22,15 +22,50 @@ namespace Win32BlazorWebViewAot.BlazorSplash;
 /// covers that time instead of leaving an empty desktop on screen.
 /// </para>
 /// <para>
-/// The extended style is named rather than left at its default. <see cref="WindowStyles.Composition"/> passes
-/// <c>WS_EX_NOREDIRECTIONBITMAP</c>, which tells Windows a window's pixels come from a composition visual and that anything
-/// drawn to the device context may be thrown away — right for a web view, wrong for painting. Here it is
-/// <c>WS_EX_TOOLWINDOW</c>: no taskbar button and no Alt+Tab entry for a window that lives for one second.
+/// The styles are written out instead of taken from <see cref="WindowStyles"/>, because a splash needs none of what those
+/// carry:
 /// </para>
+/// <list type="bullet">
+/// <item>
+/// <description>
+/// <c>WS_POPUP</c> — no caption and no frame. <see cref="WindowStyles.Borderless"/> keeps <c>WS_SYSMENU</c>,
+/// <c>WS_MINIMIZEBOX</c> and <c>WS_MAXIMIZEBOX</c> so Alt+Space, taskbar jump lists and keyboard shortcuts keep working on
+/// a window that draws its own title bar. Windows then also draws its own close button in the top-right corner — over
+/// whatever this window paints. A splash has nothing to minimize or maximize, so those bits are left out.
+/// </description>
+/// </item>
+/// <item>
+/// <description>
+/// <c>WS_EX_TOOLWINDOW</c> — no taskbar button and no Alt+Tab entry for a window that lives for one second.
+/// </description>
+/// </item>
+/// <item>
+/// <description>
+/// <c>WS_EX_LAYERED</c>, paired with the color key below. The default <see cref="WindowStyles.Composition"/> instead passes
+/// <c>WS_EX_NOREDIRECTIONBITMAP</c>, which tells Windows that the pixels come from a composition visual and that anything
+/// drawn to the device context may be thrown away — right for a web view, wrong for painting.
+/// </description>
+/// </item>
+/// </list>
 /// </remarks>
-internal sealed class SplashWindow(string title)
-	: Win32Window(title, WindowStyles.Borderless, WINDOW_EX_STYLE.WS_EX_TOOLWINDOW)
+internal sealed class SplashWindow : Win32Window
 {
+	// GDI writes color only: the alpha byte of every pixel it paints stays zero, and DWM reads that byte. A window painted
+	// this way is blended into whatever sits behind it — a dark background lands as a faint tint, text looks like a
+	// reflection. A layered window with a color key fixes that without per-pixel alpha: every pixel that is not the key color
+	// is opaque, and this splash never paints the key anywhere.
+	private const uint KeyRgb = 0x010203;
+
+	/// <summary>Creates the window and hands Windows its color key — before anything is shown.</summary>
+	/// <param name="title">The caption of the window.</param>
+	public SplashWindow(string title)
+		: base(title, WINDOW_STYLE.WS_POPUP, WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_LAYERED)
+	{
+		// The key is set here rather than in Program.cs because a layered window has no attributes at all until some call gives
+		// it one: marking the window layered and stopping there leaves the splash invisible.
+		_ = Native.SetLayeredWindowAttributes(Handle, KeyRgb, 0, LAYERED_WINDOW_ATTRIBUTES_FLAGS.LWA_COLORKEY);
+	}
+
 	// The page's own palette (wwwroot/css/app.css), so the handoff to the page changes nothing but content. A COLORREF
 	// holds blue first, which is why RGB(27, 29, 32) is written 0x201D1B here.
 	private const uint BackgroundRgb = 0x00201D1B; // --bg #1b1d20
@@ -41,6 +76,15 @@ internal sealed class SplashWindow(string title)
 	/// <summary>Draws the splash. Every other message is left to Windows and to the base window.</summary>
 	protected override bool TryHandleMessage(uint message, WPARAM wParam, LPARAM lParam, out LRESULT result)
 	{
+		// The window class carries no background brush, so erasing is left to us: filling here means the first frame on screen
+		// is already the splash instead of an empty surface. Returning 1 tells Windows not to erase it again.
+		if (message == MessageDecoder.WM_ERASEBKGND)
+		{
+			Fill(new HDC((nint)wParam.Value), ClientRect, BackgroundRgb);
+			result = 1;
+			return true;
+		}
+
 		if (message != MessageDecoder.WM_PAINT)
 		{
 			return base.TryHandleMessage(message, wParam, lParam, out result);
@@ -68,12 +112,12 @@ internal sealed class SplashWindow(string title)
 			var middleY = area.top + (area.Height / 2);
 
 			// A short rule in the accent color, so the window reads as an application rather than as an empty box.
-			Fill(deviceContext, new RECT(middleX - Px(28), middleY - Px(58), middleX + Px(28), middleY - Px(55)), AccentRgb);
+			Fill(deviceContext, new RECT(middleX - Px(30), middleY - Px(58), middleX + Px(30), middleY - Px(54)), AccentRgb);
 
 			DrawLine(deviceContext, Title, Px(26), 600, TitleRgb,
-				new RECT(area.left, middleY - Px(46), area.right, middleY - Px(6)));
-			DrawLine(deviceContext, "Waiting for the page to load…", Px(12), 400, NoteRgb,
-				new RECT(area.left, middleY + Px(2), area.right, middleY + Px(26)));
+				new RECT(area.left, middleY - Px(46), area.right, middleY - Px(4)));
+			DrawLine(deviceContext, "Waiting for the page to load…", Px(13), 400, NoteRgb,
+				new RECT(area.left, middleY + Px(6), area.right, middleY + Px(32)));
 		}
 		finally
 		{

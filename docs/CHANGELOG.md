@@ -22,7 +22,7 @@ hand ends the wait, and visibility then follows the application. See [API.md](AP
 start-up never shows a color the application does not use. Left unset, it follows Windows' light or dark app mode — white,
 or RGB(32, 32, 32). The color also goes to the browser, so it shows wherever a page paints nothing.
 See [API.md](API.md#the-view).
-- **A splash screen sample.** `samples/Win32BlazorWebViewAot.BlazorSplash` starts with a small borderless window
+- **A splash screen sample.** `samples/Win32BlazorWebViewAot.BlazorSplash` starts with a small caption-less window
 that paints its own logo, then swaps it for the main window at the moment that window's page is ready —
 `HideUntilReady`, plus an override of `OnVisibilityChanged` to close the splash.
 

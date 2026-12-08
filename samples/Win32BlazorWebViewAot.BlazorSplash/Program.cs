@@ -27,8 +27,9 @@ internal static class Program
 		// created the window — long before the browser process does. See SplashWindow.cs for what it draws.
 		using var splash = new SplashWindow("Win32BlazorWebViewAot")
 		{
-			Width = 460,
-			Height = 250,
+			// Sized in device-independent pixels, so the splash is the same size on screen at every display scale —
+			// 460 × 250 physical pixels was a small card on a display set to 175 %.
+			SizeDip = (380, 210),
 
 			// Closing the splash must not end the message loop. QuitOnDestroy only counts when this is the last live window of the
 			// thread, and it is false here so the rule cannot be tripped by a close that lands early.
