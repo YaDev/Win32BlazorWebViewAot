@@ -1,22 +1,25 @@
 # Win32BlazorWebViewAot
 
-Hybrid Blazor/Web apps and windows that run under Native AOT.
+Build lightweight Native AOT apps with Blazor Hybrid or embed other web frontends in your existing Native AOT apps.
 
-Native AOT compiles .NET code ahead of time into machine code, so the built app runs without a just-in-time (JIT) compiler. No WinForms,
-no WPF, and no COM interop that relies on reflection.
+Win32BlazorWebViewAot hosts Blazor Hybrid and other web frontends in native Windows windows and supports Native AOT
+publishing. **Thoroughly tested** with unit tests and real-window application tests—see
+[Development](#development).
 
-- **Any web frontend.** Razor components, plain HTML and JavaScript, React, Vue, or any other browser-side framework.
-- **Direct calls between the page and .NET.** A C# method invoked from JavaScript returns its result to the awaiting caller; window
-  commands — drag, minimize, close — can come from the page.
-- **Native window behavior.** Rounded corners, high-DPI layout that stays crisp through live display-scale changes, mouse capture,
-  drag and drop, and keyboard focus.
+## Features
+
+- **Lightweight Blazor Hybrid.** Build Blazor Hybrid apps with Native AOT, without WinForms or WPF.
+- **Any web frontend.** Use Razor components, HTML and JavaScript, React, Angular, Vue, or another browser-side framework.
+- **Native Windows behavior.** Rounded corners, high-DPI layout, mouse capture, drag and drop, and keyboard focus.
+- **Embed web UI.** Add Blazor or other web frontends to an existing Native AOT app, with direct JavaScript/.NET
+  interop.
 
 ## Requirements
 
-- Windows 10 or 11.
+- Windows 10 build 19041 or later, or Windows 11.
 - .NET 10 SDK.
-- [Microsoft Edge WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) — preinstalled on
-  Windows 10 and 11.
+- [Microsoft Edge WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution):
+  preinstalled on Windows 11 and most Windows 10 devices; install it if it is not present.
 
 ## Installation
 
@@ -24,80 +27,24 @@ no WPF, and no COM interop that relies on reflection.
 dotnet add package Win32BlazorWebViewAot
 ```
 
-Project file equivalent:
+See [package notes](docs/NUGET.md) for project-file and dependency details.
 
-```xml
-<ItemGroup>
-  <PackageReference Include="Win32BlazorWebViewAot" Version="*" />
-</ItemGroup>
-```
+## Get started
 
-## A minimal window
+Follow the [start guide](docs/START.md) to create and verify your first window.
 
-```csharp
-using Microsoft.Extensions.DependencyInjection;
-using Win32BlazorWebViewAot;
-
-[STAThread]
-internal static int Main()
-{
-    var services = new ServiceCollection();
-    services.AddWin32BlazorWebViewAot();
-
-    using var window = new BlazorWebViewWindow("My App")
-    {
-        Services = services.BuildServiceProvider(),
-        HostPage = "wwwroot/index.html",
-    };
-
-    window.RootComponents.Add<App>("#app");   // A Razor component mounted at #app
-
-    return window.Run();   // displays the window and starts the page
-}
-```
-
-## Project structure
-
-| Path | Contents |
-|---|---|
-| `Win32BlazorWebViewAot/` | The library and the MSBuild assets imported by consuming projects |
-| `samples/` | Seven runnable apps — Blazor, HTML + JS, React, Vue — each with a native or page-drawn title bar |
-| `tests/` | Unit tests, plus real-window lifetime tests |
-| `docs/` | Start guide, API reference, FAQ, changelog, package notes |
-| `Win32BlazorWebViewAot.slnx` | Solution covering the library, samples, and tests |
-
-## Samples
-
-Samples reference the library by project path rather than as a published package, so they run from the repository root:
-
-```powershell
-dotnet run --project samples/Win32BlazorWebViewAot.Blazor            # Blazor app, Windows draws the title bar
-dotnet run --project samples/Win32BlazorWebViewAot.BlazorBorderless  # Blazor app, page draws its own title bar
-dotnet run --project samples/Win32BlazorWebViewAot.BlazorSplash      # Blazor app, splash screen until the page loads
-dotnet run --project samples/Win32BlazorWebViewAot.Html              # HTML + JS, native title bar
-dotnet run --project samples/Win32BlazorWebViewAot.HtmlBorderless    # HTML + JS, page-drawn title bar
-dotnet run --project samples/Win32BlazorWebViewAot.React             # React + TypeScript, page-drawn title bar
-dotnet run --project samples/Win32BlazorWebViewAot.Vue               # Vue 3 + TypeScript, page-drawn title bar
-```
-
-The React and Vue samples require **Node.js** — 20.19 or later, or 22.12 or later.
+[View the samples](docs/START.md#run-the-repository-samples) for Blazor, HTML/JavaScript, React, and Vue examples.
 
 ## Documentation
 
-| Document | Purpose |
-|---|---|
-| [Start here](docs/START.md) | Installing the package and getting a first window on screen |
-| [API reference](docs/API.md) | The types and main members in use, plus the available MSBuild properties |
-| [FAQ](docs/FAQ.md) | Symptom-first answers — empty window, missing keys, Release behaving differently |
-| [Changelog](docs/CHANGELOG.md) | What changed in each release |
-| [Package notes](docs/NUGET.md) | Short reference for the published package |
+[Documentation index](docs/README.md) · [API reference](docs/API.md) · [FAQ](docs/FAQ.md)
 
-Troubleshooting starts with the [FAQ](docs/FAQ.md). Questions and bug reports belong on the
+Questions and bug reports belong on the
 [project page on GitHub](https://github.com/YaDev/Win32BlazorWebViewAot).
 
 ## Development
 
-Full build:
+From the repository root:
 
 ```powershell
 dotnet build Win32BlazorWebViewAot.slnx
@@ -109,14 +56,14 @@ Unit tests:
 dotnet test tests/Win32BlazorWebViewAot.UnitTests -c Debug
 ```
 
-Real-window tests:
+For the real-window lifetime tests:
 
 ```powershell
 dotnet build tests/Win32BlazorWebViewAot.LifetimeTests -c Debug
 .\tests\Win32BlazorWebViewAot.LifetimeTests\bin\Debug\net10.0-windows10.0.19041.0\Win32BlazorWebViewAot.LifetimeTests.exe
 ```
 
-Single-file Native AOT publish of one sample:
+To publish a single-file Native AOT sample:
 
 ```powershell
 dotnet publish samples/Win32BlazorWebViewAot.Html -c Release -r win-x64 -p:PublishAot=true
