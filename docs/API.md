@@ -1,7 +1,8 @@
 # API reference
 
-This reference lists the library's public members and their behavior. If you are building your first application, start with
-[START.md](START.md). Use this document to look up details after the getting-started guide.
+This reference lists the main application public members and their behavior.
+If you are building your first application, start with [START.md](START.md). Use this document to look up details after the
+getting-started guide.
 
 Key terms used in this reference:
 
@@ -14,16 +15,54 @@ Key terms used in this reference:
 
 ## Contents
 
-- [Registration](#registration)
-- [Windows](#windows)
+Registration:
+
+- [BlazorWebViewServiceCollectionExtensions](#blazorwebviewservicecollectionextensions)
+- [IWin32BlazorWebViewAotBuilder](#iwin32blazorwebviewaotbuilder)
+- [BlazorWebViewDeveloperTools](#blazorwebviewdevelopertools)
+
+Windows:
+
+- [Win32Window](#win32window)
   - [Construction](#construction)
   - [Sizing](#sizing)
   - [Overriding a window](#overriding-a-window)
-- [Window icons](#window-icons)
-- [The view](#the-view)
-- [Event arguments](#event-arguments)
+- [BlazorWebViewWindow](#blazorwebviewwindow)
+- [BorderlessBlazorWebViewWindow](#borderlessblazorwebviewwindow)
+
+View and components:
+
+- [BlazorWebView](#blazorwebview)
+- [RootComponentsCollection](#rootcomponentscollection)
+- [RootComponent](#rootcomponent)
+
+Supporting types:
+
+- [WindowIcon](#windowicon)
+- [WebViewColor](#webviewcolor)
+- [WindowStyles](#windowstyles)
+- [WindowCornerPreference](#windowcornerpreference)
+- [UrlLoadingStrategy](#urlloadingstrategy)
+- [WebView2Settings](#webview2settings)
+
+Event arguments:
+
+- [UrlLoadingEventArgs](#urlloadingeventargs)
+- [BlazorWebViewInitializingEventArgs](#blazorwebviewinitializingeventargs)
+- [BlazorWebViewInitializedEventArgs](#blazorwebviewinitializedeventargs)
+- [BlazorWebViewUnhandledExceptionEventArgs](#blazorwebviewunhandledexceptioneventargs)
+- [BrowserProcessFailedEventArgs](#browserprocessfailedeventargs)
+- [Win32UnhandledExceptionEventArgs](#win32unhandledexceptioneventargs)
+- [Win32MessageEventArgs](#win32messageeventargs)
+- [WindowActivatedEventArgs](#windowactivatedeventargs)
+- [WindowSizeChangedEventArgs](#windowsizechangedeventargs)
+- [WindowStateChangedEventArgs](#windowstatechangedeventargs)
+- [WindowDpiChangedEventArgs](#windowdpichangedeventargs)
+
+Guides:
+
 - [Browser settings](#browser-settings)
-  - [Content Security Policy](#content-security-policy)
+- [Content Security Policy](#content-security-policy)
 - [Unhandled failures](#unhandled-failures)
 - [MSBuild properties](#msbuild-properties)
 
@@ -32,67 +71,172 @@ Key terms used in this reference:
 Register the library in your application's service collection. The developer-tools call is normally for Debug builds; see the
 [FAQ](FAQ.md#f12-and-f5-do-nothing).
 
+### BlazorWebViewServiceCollectionExtensions
+
+Provides the service-registration extension methods.
+
+#### BlazorWebViewServiceCollectionExtensions methods
+
+| Method | Description |
+| --- | --- |
+| `AddBlazorWebViewDeveloperTools(IServiceCollection)` | Enables developer tools and browser accelerator keys, and returns `IServiceCollection`. Call it from a Debug build when you need the browser console. |
+| `AddWin32BlazorWebViewAot(IServiceCollection)` | Adds the Blazor Hybrid and WebView2 services and returns `IWin32BlazorWebViewAotBuilder`. Registrations use `TryAdd`, so an existing application registration takes precedence. |
+| `AddWin32BlazorWebViewAot(IServiceCollection, Action<WebView2Settings>)` | Adds the same services and applies the callback to each view's own settings copy, regardless of registration order. |
+
 ```csharp
 services.AddWin32BlazorWebViewAot();
 services.AddBlazorWebViewDeveloperTools(); // Debug only; see the FAQ.
 ```
 
-- `IWin32BlazorWebViewAotBuilder.UseSharedCoreWebView2Environment(IComObject<ICoreWebView2Environment>)` shares one
-  environment across views.
-- `IWin32BlazorWebViewAotBuilder.UseSharedCoreWebView2Environment(Func<IServiceProvider, CancellationToken, ValueTask<IComObject<ICoreWebView2Environment>>>)`
-  creates the environment once, on first use.
-- `IWin32BlazorWebViewAotBuilder.ConfigureWebView2Settings(Action<WebView2Settings>)` configures the app-wide settings
-  template without depending on registration order. See [Browser settings](#browser-settings).
-- `BlazorWebViewDeveloperTools.Enabled` controls DevTools and browser accelerator keys. The default is `false`.
+### IWin32BlazorWebViewAotBuilder
+
+Returned by `AddWin32BlazorWebViewAot`.
+
+#### IWin32BlazorWebViewAotBuilder properties
+
+| Property | Description |
+| --- | --- |
+| `Services` | The service collection being configured. |
+
+#### IWin32BlazorWebViewAotBuilder methods
+
+| Method | Description |
+| --- | --- |
+| `ConfigureWebView2Settings(Action<WebView2Settings>)` | Applies a callback to each view's own settings copy after developer-tools settings are settled and before the view's initialization event. See [Browser settings](#browser-settings). |
+| `UseSharedCoreWebView2Environment(Func<IServiceProvider, CancellationToken, ValueTask<IComObject<ICoreWebView2Environment>>>)` | Creates one environment on the first requesting view and runs on that view's thread. |
+| `UseSharedCoreWebView2Environment(IComObject<ICoreWebView2Environment>)` | Shares a caller-owned environment; views do not dispose it. |
+
+The environment overload shares a caller-owned environment; views do not dispose it. Share it only across windows on the
+same UI thread. The factory overload creates one environment on the first requesting view and runs on that view's thread.
+A failed creation is retried on the next view. The application owns the returned environment. The factory does not receive
+the requesting view's cancellation token, so one view's canceled wait does not cancel creation for the other views.
+
+### BlazorWebViewDeveloperTools
+
+#### BlazorWebViewDeveloperTools properties
+
+| Property | Default | Description |
+| --- | --- | --- |
+| `Enabled` | `false` | Controls whether browser developer tools are enabled. Use `AddBlazorWebViewDeveloperTools()` in a Debug build to enable them. |
 
 ## Windows
 
-| Type | Frame |
+The window types form one inheritance hierarchy:
+
+| Type | Frame | Base type |
+| --- | --- | --- |
+| `BlazorWebViewWindow` | Native caption; the client area hosts a Blazor app. This is the usual choice. | `Win32Window` |
+| `BorderlessBlazorWebViewWindow` | No frame; the page occupies every edge. | `BlazorWebViewWindow` |
+| `Win32Window` | No page; a native window on its own. | None |
+
+`Win32Window` is the base type for native windows and for both view-hosting types. The subsections below document its
+members and behaviors. Derived types list their own or forwarded members and link back to this section for inherited API.
+
+### Win32Window
+
+`Win32Window` implements `IDisposable` and owns the native window, message loop, geometry, input, and window events.
+
+#### Win32Window constructors
+
+| Constructor | Notes |
 | --- | --- |
-| `BlazorWebViewWindow` | Native caption; the client area hosts a Blazor app. This is the usual choice. |
-| `BorderlessBlazorWebViewWindow` | No frame; the page occupies every edge. |
-| `Win32Window` | No page; a native window on its own, and the base class of the other two types. |
+| `Win32Window(string? title = null, WINDOW_STYLE style = WindowStyles.TitleBar, WINDOW_EX_STYLE extendedStyle = WindowStyles.Composition, RECT? rect = null)` | Creates the native window and its handle. |
 
-Both view-hosting types derive from the public `Win32Window` class. It provides the members below.
+#### Win32Window properties
 
-### Visibility and lifecycle
+Rectangles and DPI use screen pixels unless a member name ends in `Dip`; see [Sizing](#sizing). DIP values remain visually
+consistent across display-scale changes. If width or height is unassigned at creation, `CW_USEDEFAULT` supplies the default.
+Changing either dimension keeps the top-left corner fixed and moves the right or bottom edge. `Title` and `Icon` are
+UI-thread properties and can be assigned before or after `Show()`. With `null`, minimum limits use the built-in 200 × 120
+DIPs scaled by the display and maximum limits are unlimited; a minimum larger than a maximum is passed through as given.
+See [the FAQ](FAQ.md#a-new-window-covers-most-of-the-screen) for default window coverage.
 
-| Member | Notes |
+| Property | Notes |
 | --- | --- |
-| `Show()` `Hide()` `Minimize()` `Maximize()` `Restore()` | Visibility can change on the window's own thread before `Run()`, while it pumps messages, or afterward. `Hide()` before `Run()` keeps the window off screen until `Show()`; the page starts either way, so a later `Show()` displays a loaded page. |
-| `Run()` | Shows this window unless `Hide()` was the last visibility call, then pumps messages until the window is destroyed and returns the exit code. It does not affect other windows. For a view-hosting window, the first pass also starts the page unless `AutoStartWebView` is `false`. `Hide()` before `Run()` keeps it hidden; `HideUntilReady` can delay showing it until the page is ready. |
-| `Close()` | Posts `WM_CLOSE`; shutdown runs in order. |
-| `Dispose()` | Releases the window without waiting for a close. It is safe from **any** thread and never throws. If called on another thread, it posts the teardown request to the thread that owns the window, so `IsDisposed` becomes true when that thread next pumps. A thread that stops pumping leaves its window alive until the process exits. Destroying the HWND ends the loop; disposing the last live window of a thread returns from `Run()`. See [Closing or disposing a window does not end `Run()`](FAQ.md#closing-or-disposing-a-window-does-not-end-run). |
+| `ClientRect` | The client area in screen pixels; the page is resized through `WM_SIZE`. |
+| `CornerPreference` | `Default`, `DoNotRound`, `Round` (default), or `RoundSmall`. It can be assigned in an object initializer or while the window is visible. Each assignment is passed to DWM; a maximized window is never rounded. |
+| `Dpi` | The current DPI used for geometry conversion. |
+| `Handle` | The native window handle. |
+| `Height` | Whole window height in screen pixels, read from the operating system on each access. Assignment keeps the top-left corner fixed; a maximized window is restored first. |
+| `Icon` | The window icon. Changes update the title bar, taskbar, and Alt+Tab; `null` restores the executable-icon fallback. |
+| `IsClosing` | Whether a close has been requested. |
+| `IsDisposed` | Whether disposal has started. |
+| `IsMaximized` | Whether the window is maximized; read from the operating system on each access. |
+| `IsVisible` | Whether the window is visible. |
+| `LocationDip` | The window origin in DIPs as a `(double, double)` tuple. |
+| `ManagesProcessDpiAwareness` | Static property. Defaults to `true`: the first window calls `SetProcessDpiAwarenessContext` for Per-Monitor v2 awareness **for the whole process**. Set it to `false` before any window exists to leave awareness to the application manifest or an explicit startup call. The first call fixes the value; later calls fail, and that failure is ignored, so the setting cannot be undone. |
+| `MaxHeight` | Maximum height in screen pixels; `null` means no maximum. |
+| `MaxHeightDip` | Maximum height in DIPs; nullable like `MaxHeight`. |
+| `MaxWidth` | Maximum width in screen pixels; `null` means no maximum. |
+| `MaxWidthDip` | Maximum width in DIPs; nullable like `MaxWidth`. |
+| `MinHeight` | Minimum height in screen pixels; `null` uses the default minimum. |
+| `MinHeightDip` | Minimum height in DIPs; nullable like `MinHeight`. |
+| `MinWidth` | Minimum width in screen pixels; `null` uses the default minimum. |
+| `MinWidthDip` | Minimum width in DIPs; nullable like `MinWidth`. |
 | `QuitOnDestroy` | Defaults to `true` and takes effect only when this is the **last live window** on its thread. Closing one of two windows leaves the application running; closing the second returns from `Run()`. Hidden windows count, so a splash or helper window can keep the loop alive unless `QuitOnDestroy` is `false`. |
-| `static bool ManagesProcessDpiAwareness` | Defaults to `true`: the first window calls `SetProcessDpiAwarenessContext` for Per-Monitor v2 awareness **for the whole process**. Set it to `false` before any window exists to leave awareness to the application manifest or an explicit startup call. The first call fixes the value; later calls fail, and that failure is ignored, so the setting cannot be undone. |
-| `IsVisible` `IsMaximized` `IsClosing` `IsDisposed` | Current state. `IsMaximized` is read from the operating system on each access, not cached. |
+| `ResizeBorderDip` | Input band on a borderless window; default 8 DIP. |
+| `SizeDip` | The whole window size in DIPs as a `(double, double)` tuple. |
+| `Title` | Caption, taskbar text, and Alt+Tab label. |
+| `Width` | Whole window width in screen pixels, read from the operating system on each access. Assignment keeps the top-left corner fixed; a maximized window is restored first. |
+| `WindowRect` | The whole window rectangle in screen pixels; writable; see [Sizing](#sizing). |
 
-### Dragging and geometry
+#### Win32Window methods
 
-| Member | Notes |
+| Method | Notes |
 | --- | --- |
 | `BeginDrag()` | Starts the native move loop while a mouse button is down. A second press within the double-click time is reported as a native double-click, so the window maximizes or restores instead. A page-drawn title bar needs no `dblclick` handler because the move loop consumes the DOM click pair. |
-| `TryPostBeginDrag()` `BeginDragAsync(CancellationToken)` | Request the same move loop on a later message-pump turn instead of inside the caller. Use these when the request comes from a WebView2 event handler or an `[JSInvokable]` method: the loop is modal, so running it there holds that callback and every browser event behind it until the pointer is released. `TryPostBeginDrag()` returns `false` when this thread has no queue pumping; call `BeginDrag()` directly in that case. `BeginDragAsync` completes when the loop ends. |
+| `BeginDragAsync(CancellationToken)` | Requests the native move loop on a later message-pump turn and completes when the loop ends. Use it from a WebView2 event handler or an `[JSInvokable]` method when running the modal loop there would hold the callback and browser events. |
+| `Center()` | Centers the window in the work area of its current monitor, moved back until it fits. |
+| `Center(owner)` | Centers the window in the work area of another window's monitor, moved back until it fits. |
+| `Close()` | Posts `WM_CLOSE`; shutdown runs in order. |
+| `Dispose()` | Releases the window without waiting for a close. It is safe from **any** thread and never throws. If called on another thread, it posts the teardown request to the thread that owns the window, so `IsDisposed` becomes true when that thread next pumps. A thread that stops pumping leaves its window alive until the process exits. Destroying the HWND ends the loop; disposing the last live window of a thread returns from `Run()`. See [Closing or disposing a window does not end `Run()`](FAQ.md#closing-or-disposing-a-window-does-not-end-run). |
+| `Hide()` | Hides the window. Calling it before `Run()` keeps the window off screen until `Show()`; the page starts either way. |
+| `Maximize()` | Maximizes the window. |
+| `Minimize()` | Minimizes the window. |
+| `Move(x, y)` | Sets the window origin in screen pixels. Neither activates the window nor changes its order among windows. With no origin at creation, the first window is placed near the desktop's top-left corner and later windows are cascaded by about 25 DIP with the size unchanged. |
+| `Resize(w, h)` | Sets the window size in screen pixels. Neither activates the window nor changes its order among windows. |
+| `ResizeDip(w, h)` | Sets the window size in DIPs; see [Sizing](#sizing). |
+| `Restore()` | Restores the window. |
+| `Run()` | Shows this window unless `Hide()` was the last visibility call, then pumps messages until the window is destroyed and returns the exit code. It does not affect other windows. For a view-hosting window, the first pass also starts the page unless `AutoStartWebView` is `false`. `Hide()` before `Run()` keeps it hidden; `HideUntilReady` can delay showing it until the page is ready. |
+| `SetMaximumSize(w, h)` | Sets both maximum axes in one call; equivalent to assigning `MaxWidth` and `MaxHeight`, where `0` means no limit on that axis. |
+| `SetMinimumSize(w, h)` | Sets both minimum axes in one call; equivalent to assigning `MinWidth` and `MinHeight`, where `0` means no limit on that axis. |
+| `Show()` | Shows the window. It can be called before `Run()`, while messages pump, or afterward; a later `Show()` displays a loaded page. |
 | `ShowSystemMenu(POINT)` | Opens the Alt+Space menu at a screen point. |
-| `Title` `Icon` `Handle` `Dpi` `ClientRect` `WindowRect` | Rectangles and DPI use screen pixels. `Title` and `Icon` are UI-thread properties and can be assigned before or after `Show()`. Each icon change updates the title bar, taskbar, and Alt+Tab together; `null` restores the executable-icon fallback. `WindowRect` is writable; see [Sizing](#sizing). |
-| `Width` `Height` | Whole window in screen pixels, read from the operating system on each access. Assignment keeps the top-left corner fixed, so the right and bottom edges move. A maximized window is restored first. The client area is the surface occupied by the page. If these values are unassigned at creation, `CW_USEDEFAULT` supplies the default width and height; see [Construction](#construction) and [the FAQ](FAQ.md#a-new-window-covers-most-of-the-screen). |
-| `MinWidth` `MinHeight` `MaxWidth` `MaxHeight` | Interactive limits per axis, in screen pixels. With `null` (the default), the built-in minimum is 200 × 120 DIPs scaled by the display, and there is no maximum. A minimum larger than the maximum is passed through as given. |
-| `SetMinimumSize(w, h)` `SetMaximumSize(w, h)` | Sets both axes in one call; equivalent to assigning the two properties, where `0` means no limit on that axis. |
-| `Resize(w, h)` `Move(x, y)` | Sets size or origin in screen pixels. Neither activates the window nor changes its order among windows. With no origin at creation, the first window is placed near the desktop's top-left corner and later windows are cascaded by about 25 DIP with the size unchanged. See [the FAQ](FAQ.md#two-windows-open-almost-on-top-of-each-other). |
-| `SizeDip` `LocationDip` `MinWidthDip` `MinHeightDip` `MaxWidthDip` `MaxHeightDip` `ResizeDip(w, h)` | The same geometry in **DIPs** — device-independent pixels, the unit that remains visually consistent across display-scale changes. `SizeDip` and `LocationDip` are `(double, double)` tuples; the four limit properties are nullable like their pixel counterparts. See [Sizing](#sizing). |
-| `Center()` `Center(owner)` | Centers the window in the work area of its current monitor or of another window, moved back until it fits. Size, activation, and order are unchanged; the return value is `false` only when no monitor can be read. |
-| `CornerPreference` | `Default`, `DoNotRound`, `Round` (default), or `RoundSmall`. It can be assigned in an object initializer or while the window is visible. Each assignment is passed to DWM; a maximized window is never rounded. |
-| `ResizeBorderDip` | Input band on a borderless window; default 8 DIP. |
+| `TryPostBeginDrag()` | Requests the same move loop on a later message-pump turn; returns `false` when this thread has no queue pumping. Call `BeginDrag()` directly in that case. |
 
-### Events and messages
+Size, activation, and order are unchanged by `Center()` and `Center(owner)`; the return value is `false` only when no
+monitor can be read.
 
-| Member | Notes |
+#### Win32Window events
+
+| Event | Notes |
 | --- | --- |
-| `Closing` `Closed` | `Closing` carries `CancelEventArgs`: setting `Cancel = true` refuses the close and the window remains closable. `Closed` follows a completed teardown. |
-| `Activated` `Resized` `StateChanged` `DpiChanged` | Report focus (`IsActive`), client size after a resize or scale change, minimize/maximize/restore, and a DPI change with the suggested bounds. They are raised from message dispatch on the window's own thread. |
-| `SessionEnding` | Covers logoff or shutdown. The operating system handles the session first so it can end; the event then fires and normal teardown runs. Asynchronous cleanup still completes. `OnSessionEnding()` is the subclass hook. |
+| `Activated` | Reports focus (`IsActive`); raised from message dispatch on the window's own thread. |
+| `Closed` | Follows a completed teardown. |
+| `Closing` | Carries `CancelEventArgs`: setting `Cancel = true` refuses the close and the window remains closable. |
+| `DpiChanged` | Reports a DPI change with the suggested bounds; raised from message dispatch on the window's own thread. |
 | `MessageReceived` | Every message this window handles that no override claimed first; see [Overriding a window](#overriding-a-window). |
-| `static event UnhandledMessageException` | Reports exceptions thrown inside the window procedure. |
+| `Resized` | Reports the client size after a resize or scale change; raised from message dispatch on the window's own thread. |
+| `SessionEnding` | Covers logoff or shutdown. The operating system handles the session first so it can end; the event then fires and normal teardown runs. Asynchronous cleanup still completes. `OnSessionEnding()` is the subclass hook. |
+| `StateChanged` | Reports minimize, maximize, or restore; raised from message dispatch on the window's own thread. |
+| `UnhandledMessageException` | Static event; reports exceptions thrown inside the window procedure. |
+
+#### Visibility and lifecycle
+
+Visibility can change on the window's own thread before `Run()`, while it pumps messages, or afterward. See
+[Win32Window methods](#win32window-methods) and [Win32Window properties](#win32window-properties) for the individual
+members.
+
+#### Dragging and geometry
+
+See [Win32Window properties](#win32window-properties) and [Win32Window methods](#win32window-methods) for dragging and
+geometry members. Geometry units and sizing rules are in [Sizing](#sizing).
+
+#### Events and messages
+
+Events are raised from message dispatch on the window's own thread unless a row notes otherwise.
+
+Event argument types are documented in [Event arguments](#event-arguments).
 
 A plain `Win32Window` can be a splash or helper window, or the base class for a subclass that draws its own chrome. It pumps
 messages like any other window; `QuitOnDestroy = false` keeps it from ending the thread's loop when closed:
@@ -130,26 +274,23 @@ has no background brush, so fill on `WM_ERASEBKGND` to show content in the first
 `samples/Win32BlazorWebViewAot.BlazorSplash/SplashWindow.cs` for a complete example.
 
 A page can also be attached manually with `new BlazorWebView(window)`. That path never starts automatically, so
-`StartWebViewAsync()` is required; see [`AutoStartWebView`](#the-view).
+`StartWebViewAsync()` is required; see [`AutoStartWebView`](#blazorwebviewwindow-properties).
 
-### Construction
+#### Construction
 
-| Type | Constructor signature |
-| --- | --- |
-| `BlazorWebViewWindow` | `BlazorWebViewWindow(string? title = null, RECT? rect = null)` |
-| `BorderlessBlazorWebViewWindow` | `BorderlessBlazorWebViewWindow(string? title = null, RECT? rect = null)` |
-| `Win32Window` | `Win32Window(string? title = null, WINDOW_STYLE style = WindowStyles.TitleBar, WINDOW_EX_STYLE extendedStyle = WindowStyles.Composition, RECT? rect = null)` |
+The constructor signature is listed in [Win32Window constructors](#win32window-constructors).
 
 | Argument | Notes |
 | --- | --- |
 | `title` | Caption, taskbar text, and Alt+Tab label; `null` gives an empty label. |
 | `rect` | Initial whole-window rectangle in screen pixels, including the frame, as `left`, `top`, `right`, and `bottom`. If `null`, the default origin and size are used: the first window appears near the desktop's top-left at about three quarters of the screen width, and later windows are offset by roughly 25 DIP. See [the FAQ](FAQ.md#two-windows-open-almost-on-top-of-each-other). |
-| `style` `extendedStyle` | Public on `Win32Window` and `protected` on both view-hosting types for a subclass that provides other chrome. Use `WindowStyles.TitleBar` or `WindowStyles.Borderless`, with `WS_EX_NOREDIRECTIONBITMAP`. Styles are fixed at `CreateWindowExW` time, so changing the frame requires another window. |
+| `style` | Public on `Win32Window` and `protected` on both view-hosting types for a subclass that provides other chrome. Use `WindowStyles.TitleBar` or `WindowStyles.Borderless`. Styles are fixed at `CreateWindowExW` time. |
+| `extendedStyle` | Public on `Win32Window` and `protected` on both view-hosting types for a subclass that provides other chrome. Use `WS_EX_NOREDIRECTIONBITMAP`. Styles are fixed at `CreateWindowExW` time, so changing the frame requires another window. |
 
 The constructor calls `CreateWindowExW` and requires an **STA** thread. Another apartment, or a failed creation, throws
 `InvalidOperationException`. Nothing reaches the message loop until `Show()` or `Run()`.
 
-### Sizing
+#### Sizing
 
 Unless a member name ends in `Dip`, the geometry in this section uses **screen pixels**. This includes the constructor's
 `RECT`, `WindowRect`, `ClientRect`, `Width`, and `Height`. No conversion is applied automatically: `Width = 1000` reads back
@@ -194,7 +335,7 @@ window.Resize(900, 600);
 window.Center();
 ```
 
-### Overriding a window
+#### Overriding a window
 
 Subclassing `Win32Window` changes its frame or adds input handling. Most overrides behave like ordinary members, but three
 run while `CreateWindowExW` is still in progress — before the base constructor returns and before any assignment in a derived
@@ -248,17 +389,96 @@ where `Handled = true` plus `Result` claims it; anything left goes to `DefWindow
 such as text input or the mouse wheel over the page, reach neither. This covers `WM_HOTKEY`, `WM_COPYDATA`, tray-icon
 callbacks, `WM_DEVICECHANGE`, `WM_SETTINGCHANGE`, and theme changes without a subclass per message.
 
-## Window icons
+### BlazorWebViewWindow
+
+`BlazorWebViewWindow` derives from `Win32Window` and hosts a `BlazorWebView` in a window with the native title bar.
+
+#### BlazorWebViewWindow constructors
+
+| Constructor | Description |
+| --- | --- |
+| `BlazorWebViewWindow(string? title = null, RECT? rect = null)` | Creates the window and its view with `WindowStyles.TitleBar` and `WindowStyles.Composition`. |
+| `protected BlazorWebViewWindow(string? title, WINDOW_STYLE style, WINDOW_EX_STYLE extendedStyle, RECT? rect)` | Allows a subclass to choose the frame; styles are fixed at creation. |
+
+#### BlazorWebViewWindow properties
+
+| Property | Description |
+| --- | --- |
+| `AllowDrop` | Forwarded to `View.AllowDrop`. |
+| `AutoStartWebView` | Defaults to `true`: the page starts when the message loop first runs, so `return window.Run();` is the whole startup. Setting it to `false` defers startup to an explicit `StartWebViewAsync()` call. Both view-hosting window types start it automatically; a view placed on a plain `Win32Window` by hand is never started. |
+| `BackgroundColor` | Forwarded to `View.BackgroundColor`; see [The view](#the-view). |
+| `HideUntilReady` | Defaults to `false`. Set it to `true` and `Run()` skips its own show step, so no empty window reaches the screen. The window appears when the page reports its load finished — a load that ends with an error reveals it too — or after `ReadyTimeoutMs`, whichever comes first. A start that fails before a browser exists also reveals it, so an error state is visible. Showing or hiding the window manually ends the wait for good; from that call on, visibility follows the application and a later load report does not move it. The value is read at `Run()` time, so an assignment afterward takes effect on the next run. This member is on the window, not on `View`. |
+| `HostPage` | Forwarded to `View.HostPage`. |
+| `ReadyTimeoutMs` | Default 5000 ms: how long `HideUntilReady` gives the page before showing the window anyway. A page that never finishes stops at this timeout. `0` or less removes the limit; then only a load report (finished or failed) or a failed start reveals the window. |
+| `RootComponents` | The view's `RootComponentsCollection`. |
+| `Services` | Forwarded to `View.Services`. |
+| `StartPath` | Forwarded to `View.StartPath`. |
+| `View` | The hosted `BlazorWebView`; see [The view](#the-view). |
+
+#### BlazorWebViewWindow methods
+
+| Method | Description |
+| --- | --- |
+| `StartWebViewAsync(CancellationToken)` | Forwarded to `View.StartWebViewAsync`; creates the browser, mounts components, and starts navigation. |
+
+#### Window startup members
+
+Automatic startup and ready-window visibility are controlled by the properties in
+[BlazorWebViewWindow properties](#blazorwebviewwindow-properties).
+
+#### BlazorWebViewWindow events
+
+| Event | Description |
+| --- | --- |
+| `BlazorWebViewInitialized` | Forwarded to the view's initialized event. |
+| `BlazorWebViewInitializing` | Forwarded to the view's initialization event. |
+| `BrowserProcessFailed` | Forwarded to the view's browser-process failure event. |
+| `UnhandledException` | Forwarded to the view's unhandled-exception event. |
+| `UrlLoading` | Forwarded to the view's navigation event. |
+
+See [Event arguments](#event-arguments) for the event-argument types.
+
+#### Overrides
+
+`OnConstructed`, `ShowWindowAtRun`, `OnVisibilityChanged`, `OnActivated`, `OnCloseRequested`, and `Dispose(bool)` implement
+automatic startup, ready-window visibility, focus, and teardown. The base construction and override timing rules are in
+[Overriding a window](#overriding-a-window).
+
+### BorderlessBlazorWebViewWindow
+
+`BorderlessBlazorWebViewWindow` derives from `BlazorWebViewWindow`. It declares only the following constructor; all other
+members are inherited from `BlazorWebViewWindow` and `Win32Window`.
+
+#### BorderlessBlazorWebViewWindow constructors
+
+| Constructor | Description |
+| --- | --- |
+| `BorderlessBlazorWebViewWindow(string? title = null, RECT? rect = null)` | Creates a borderless window and its view with `WindowStyles.Borderless` and `WindowStyles.Composition`. The frame is fixed at creation. |
+
+<a id="window-icons"></a>
+
+## Supporting types
+
+### WindowIcon
 
 `WindowIcon` is one parsed `.ico` container assigned to `Win32Window.Icon`. Only `.ico` files are supported. Export an SVG as
 `.ico` with 16, 32, and 48 px entries first.
 
-| Member | Notes |
+#### WindowIcon constants
+
+| Constant | Notes |
 | --- | --- |
-| `FromFile(path)` `FromBytes(icoContainer)` | Loads a loose `.ico` file or its bytes. `.svg` and `.png` are rejected with a message requiring an `.ico` export. |
+| `ApplicationResourceName` | The manifest resource name used by the build wiring and `FromApplication()`. |
+
+#### WindowIcon methods
+
+| Method | Notes |
+| --- | --- |
+| `Dispose()` | Provided for `IDisposable`; the icon owns no unmanaged resources, and windows do not dispose a shared icon. The creator retains ownership of the managed container. |
+| `FromApplication()` | Returns the icon embedded under `ApplicationResourceName`, searching the entry assembly and the library assembly; returns `null` when no valid icon is found. |
+| `FromBytes(icoContainer)` | Loads an `.ico` container from its bytes. `.svg` and `.png` are rejected with a message requiring an `.ico` export. |
 | `FromEmbeddedResource(assembly, name)` | Loads an icon compiled into an assembly under any logical name. |
-| `FromApplication()` | Returns the icon selected by the `Win32BlazorWebViewAotIcon` project property, or `null`. It resolves under single-file publish because the copy is inside the assembly. |
-| `Dispose()` | Releases the parsed container. Each window holds its own copy of the image data it applied, so disposal is safe as soon as no window still references it. |
+| `FromFile(path)` | Loads a loose `.ico` file. `.svg` and `.png` are rejected with a message requiring an `.ico` export. |
 
 The project-file setting applies the icon to Explorer, the title bar, the taskbar, and Alt+Tab:
 
@@ -274,86 +494,455 @@ window.Icon = WindowIcon.FromEmbeddedResource(typeof(Program).Assembly, "docs.ic
 window.Icon = null; // Restore the executable fallback.
 ```
 
+### WebViewColor
+
+`WebViewColor` is a `readonly record struct` used by `BlazorWebView.BackgroundColor`.
+
+#### WebViewColor constructors
+
+| Constructor | Description |
+| --- | --- |
+| `WebViewColor(byte R, byte G, byte B, byte A = 255)` | Creates a color with red, green, blue, and optional alpha channels; the default alpha is opaque. |
+
+#### WebViewColor properties
+
+| Property | Description |
+| --- | --- |
+| `A` | The alpha channel; defaults to `255` (opaque). |
+| `B` | The blue channel. |
+| `G` | The green channel. |
+| `R` | The red channel. |
+
+#### WebViewColor fields
+
+| Field | Description |
+| --- | --- |
+| `White` | The opaque white color. |
+
+#### WebViewColor methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns the red, green, and blue channels as `#rrggbb`. |
+
+### WindowStyles
+
+Provides the style constants and helpers used by `Win32Window` constructors.
+
+#### WindowStyles constants
+
+| Constant | Description |
+| --- | --- |
+| `Borderless` | A resizable top-level window without a drawn caption or frame; native sizing, snap layouts, and the system menu remain available. |
+| `Composition` | The extended style for composition-rendered content: `WS_EX_NOREDIRECTIONBITMAP`. |
+| `TitleBar` | A normal top-level window with the Windows caption and frame. |
+
+#### WindowStyles methods
+
+| Method | Description |
+| --- | --- |
+| `ApplyFrameChange(hwnd)` | Requests a frame recomputation after non-client size changes; intended for native window customization. |
+| `HasTitleBar(style)` | Returns `true` when `WS_CAPTION` is present. |
+
+### WindowCornerPreference
+
+Controls DWM window-corner rounding through `Win32Window.CornerPreference`.
+
+#### WindowCornerPreference values
+
+| Value | Description |
+| --- | --- |
+| `Default` | Uses the system default; on Windows 11 this means rounded corners. |
+| `DoNotRound` | Uses square corners. |
+| `Round` | Uses the standard rounded radius. |
+| `RoundSmall` | Uses the smaller radius for compact windows. |
+
+A maximized window is never rounded. Windows 10 and earlier ignore the corner attribute.
+
+### UrlLoadingStrategy
+
+Specifies where a navigation opened by `UrlLoadingEventArgs` should go.
+
+#### UrlLoadingStrategy values
+
+| Value | Description |
+| --- | --- |
+| `Hide` | Cancels the navigation without opening it anywhere. |
+| `OpenExternally` | Opens in the operating system's default handler, outside the application. |
+| `OpenInWebView` | Opens inside the current WebView. |
+
 ## The view
 
-`BlazorWebView` is the view hosted by these windows. `BlazorWebViewWindow` exposes the same surface directly, so most
-applications never construct a view manually.
+### BlazorWebView
 
-### Host page and startup
+`BlazorWebView` implements `IAsyncDisposable` and hosts Razor components in a `Win32Window`'s composition tree.
+Create, start, and dispose it on the window's STA UI thread with a message loop. `BlazorWebViewWindow` creates and drives
+one automatically.
 
-| Member | Notes |
+#### BlazorWebView constructors
+
+| Constructor | Description |
 | --- | --- |
-| `Services` `HostPage` `StartPath` | The host page path is relative to the project, for example `wwwroot/index.html`. A page below the content root, such as `wwwroot/admin/index.html`, is served as itself and takes its relative assets from that root in development and when content is embedded. |
-| `RootComponents.Add<TComponent>(selector, parameters?)` | Mounts at a CSS selector. Components can be added before or after startup, and changes apply without reloading the page. One selector holds one component: adding a second throws `ArgumentException`, and the type must implement `IComponent`. Comparison is trimmed and case-insensitive (`"#app"` and `"#App "` are one element); replacing the component at an index remains allowed. |
-| `StartWebViewAsync(CancellationToken)` | Creates the browser, mounts root components, and issues the first navigation. A direct call is rarely needed: showing a window and calling `Run()` performs both steps. A direct call chooses the moment, such as after a splash screen or sign-in, and must not be awaited before pumping because its callbacks arrive through that pump. A call while startup is in flight returns the same task; a canceled or faulted attempt releases its resources so another call can start again. |
-| `Dispatcher` | Blazor's dispatcher over the window's message queue. A failure faults the awaiting task instead of being reported as unhandled. |
-| `Window` `Controller` `WebView` `CompositionController` | Direct access to the underlying objects; the last three are `null` until startup completes. |
+| `BlazorWebView(Win32Window window)` | Uses the message queue of the window's thread. |
+| `BlazorWebView(Win32Window window, Win32MessageQueue queue)` | Uses the specified queue; it must belong to the window's thread. |
 
-### Browser and content
+#### BlazorWebView properties
 
-| Member | Notes |
+| Property | Notes |
 | --- | --- |
 | `AllowDrop` | Defaults to `true`. Registration during construction is best effort: if it fails, a Warning is logged (`Drag & drop is unavailable on this window; the page still works.`) and the value stays `false`; the page starts either way. An `AllowDrop` assignment made by hand still reports failure as an exception. |
-| `IsVisible` | Shows or hides the page. The browser renders only while this is `true` and the window is neither minimized nor hidden, so a resize does not change it. |
 | `BackgroundColor` | The color behind the page. It fills the client area before startup has drawn anything and shows through wherever a page paints nothing. Assign a `WebViewColor` before the window first appears, for example `BackgroundColor = new WebViewColor(13, 21, 36)`. The default `null` follows the Windows light or dark app mode: white or RGB(32, 32, 32). That mode is read once when the view is constructed from `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`; an unreadable value means light. Assigning later repaints the current surface and passes the color to the browser. |
-| `HideUntilFirstPaint` | Defaults to `true`: the browser stays out of the composition tree until its first frame arrives, so the startup gap shows `BackgroundColor` rather than an unpainted surface. The window itself still appears when `Run()` is called; only the page is held back, and the browser keeps rendering while held so that first frame can arrive. Set it to `false` before starting for the behavior of releases up to v1.2. On a window, use `window.View.HideUntilFirstPaint = false`. |
+| `CompositionController` | The composition controller this view renders through, or `null` before start. |
+| `Controller` | The browser controller, or `null` before start and after disposal. |
+| `Dispatcher` | Blazor's dispatcher over the window's message queue. A failure faults the awaiting task instead of being reported as unhandled. |
+| `EmbeddedContentAssembly` | Identifies content in another assembly, such as a Razor class library. |
+| `EmbeddedContentBaseFolder` | The base folder for embedded content in another assembly. |
 | `FirstPaintTimeoutMs` | Default 3000 ms: how long `HideUntilFirstPaint` waits for the first frame before showing the browser anyway. A page that never paints stops at this timeout rather than remaining covered. `0` or less removes the limit; then only a first frame or a failed start releases it. |
-| `EmbeddedContentAssembly` `EmbeddedContentBaseFolder` | Identifies content in another assembly, such as a Razor class library. |
-| `CreateFileProvider(contentRootDir)` | Override to serve content from a different provider. |
-| `TryDispatchAsync(Action<IServiceProvider>)` | Runs work on the UI thread; returns `false` once shutdown has started. |
-| `MoveFocus(reason)` `NotifyParentWindowPositionChanged()` | Focus and geometry handoffs to the browser. |
+| `HideUntilFirstPaint` | Defaults to `true`: the browser stays out of the composition tree until its first frame arrives, so the startup gap shows `BackgroundColor` rather than an unpainted surface. The window itself still appears when `Run()` is called; only the page is held back, and the browser keeps rendering while held so that first frame can arrive. Set it to `false` before starting for the behavior of releases up to v1.2. On a window, use `window.View.HideUntilFirstPaint = false`. |
+| `HostPage` | The host page path inside the application's static content, for example `wwwroot/index.html`; must be set before startup. |
+| `IsDisposed` | `true` once disposal has started. |
+| `IsVisible` | Shows or hides the page. The browser renders only while this is `true` and the window is neither minimized nor hidden, so a resize does not change it. |
+| `RootComponents` | The collection used to mount components; see [RootComponentsCollection](#rootcomponentscollection). |
+| `Services` | Services for this view and its components; must be set before startup. |
+| `StartPath` | The path the app navigates to once Blazor has started; defaults to `/`. |
+| `WebView` | The browser instance, or `null` before start and after disposal. |
+| `Window` | Direct access to the underlying window. |
 
-Events: `UrlLoading`, `BlazorWebViewInitializing`, `BlazorWebViewInitialized`, `UnhandledException`, and
-`BrowserProcessFailed`.
+#### BlazorWebView methods
 
-`WebViewColor` names a color for `BackgroundColor`. It is a `readonly record struct` of four bytes: `R`, `G`, `B`, and `A`,
-where the default 255 means opaque. `new WebViewColor(13, 21, 36)` is the usual form, `WebViewColor.White` is provided, and
-`ToString()` returns `#rrggbb`.
-
-### Window-specific startup members
-
-`BlazorWebViewWindow` and `BorderlessBlazorWebViewWindow` add four members of their own:
-
-| Member | Notes |
+| Method | Notes |
 | --- | --- |
-| `BackgroundColor` | Sets [`BlazorWebView.BackgroundColor`](#the-view) on the window's own view, so the startup color can be set in a window initializer without reaching through `View`. |
-| `AutoStartWebView` | Defaults to `true`: the page starts when the message loop first runs, so `return window.Run();` is the whole startup. Setting it to `false` defers startup to an explicit `StartWebViewAsync()` call. Only these two window types start it automatically; a view placed on a plain `Win32Window` by hand is never started. |
-| `HideUntilReady` | Defaults to `false`. Set it to `true` and `Run()` skips its own show step, so no empty window reaches the screen. The window appears when the page reports its load finished — a load that ends with an error reveals it too — or after `ReadyTimeoutMs`, whichever comes first. A start that fails before a browser exists also reveals it, so an error state is visible. Showing or hiding the window manually ends the wait for good; from that call on, visibility follows the application and a later load report does not move it. The value is read at `Run()` time, so an assignment afterward takes effect on the next run. This member is on the window, not on `View`. |
-| `ReadyTimeoutMs` | Default 5000 ms: how long `HideUntilReady` gives the page before showing the window anyway. A page that never finishes stops at this timeout. `0` or less removes the limit; then only a load report (finished or failed) or a failed start reveals the window. |
+| `CreateFileProvider(contentRootDir)` | Override to serve content from a different provider. |
+| `DisposeAsync()` | Disconnects components and the browser. It must run on the UI thread; later calls return the same task. |
+| `MoveFocus(reason)` | Hands focus to the browser. |
+| `NotifyParentWindowPositionChanged()` | Hands the parent window geometry to the browser. |
+| `StartWebViewAsync(CancellationToken)` | Creates the browser, mounts root components, and issues the first navigation. A direct call is rarely needed: showing a window and calling `Run()` performs both steps. A direct call chooses the moment, such as after a splash screen or sign-in, and must not be awaited before pumping because its callbacks arrive through that pump. A call while startup is in flight returns the same task; a canceled or faulted attempt releases its resources so another call can start again. |
+| `TryDispatchAsync(Action<IServiceProvider>)` | Runs work on the UI thread; returns `false` once shutdown has started. |
+
+#### Host page and startup
+
+See [BlazorWebView properties](#blazorwebview-properties) and [BlazorWebView methods](#blazorwebview-methods) for
+host-page and startup members.
+
+#### Browser and content
+
+See [BlazorWebView properties](#blazorwebview-properties) and [BlazorWebView methods](#blazorwebview-methods) for browser,
+content, focus, and disposal members.
+
+#### BlazorWebView events
+
+| Event | Description |
+| --- | --- |
+| `BlazorWebViewInitialized` | Provides the browser objects after creation and before the first navigation. |
+| `BlazorWebViewInitializing` | Configures this view's browser before it exists. |
+| `BrowserProcessFailed` | Reports a WebView2 browser-process failure. |
+| `UnhandledException` | Reports failures that have no awaiting caller. |
+| `UrlLoading` | Specifies where a navigation opens. |
+
+Event argument types are documented in [Event arguments](#event-arguments).
+
+For color values, see [WebViewColor](#webviewcolor).
+
+### RootComponentsCollection
+
+`RootComponentsCollection` is an `ObservableCollection<RootComponent>` and an `IJSComponentConfiguration`. Add components
+before or after startup; changes are applied without reloading the page.
+
+#### RootComponentsCollection properties
+
+| Property | Description |
+| --- | --- |
+| `JSComponents` | Configuration for components that JavaScript creates and removes. |
+
+#### RootComponentsCollection methods
+
+| Method | Description |
+| --- | --- |
+| `Add<TComponent>(string selector, IDictionary<string, object?>? parameters = null)` | Adds a component where `TComponent : IComponent`, and returns the collection. A selector can have only one component; comparison ignores padding and case. Replacing the component at an index is allowed. |
+
+The inherited `ObservableCollection<RootComponent>` methods manage insertion, removal, and replacement.
+
+### RootComponent
+
+`RootComponent` describes one Razor component mounted at a CSS selector.
+
+#### RootComponent constructors
+
+| Constructor | Description |
+| --- | --- |
+| `RootComponent(string selector, Type componentType, IDictionary<string, object?>? parameters = null)` | Creates a root-component entry. `componentType` must implement `IComponent`; `selector` cannot be null, empty, or whitespace. |
+
+#### RootComponent properties
+
+| Property | Description |
+| --- | --- |
+| `ComponentType` | The component type to mount. |
+| `Parameters` | The component parameters, or `null`. |
+| `Selector` | The CSS selector of the element into which the component renders. It is unique among root components. |
 
 ## Event arguments
 
-### Navigation and browser events
+### UrlLoadingEventArgs
 
-| Type | Carries |
+Describes a navigation and lets a handler choose its destination.
+
+#### UrlLoadingEventArgs constructors
+
+| Constructor | Description |
 | --- | --- |
-| `UrlLoadingEventArgs` | `Url` and `UrlLoadingStrategy`, which a handler may rewrite: `OpenInWebView`, `OpenExternally`, or `Hide`. Raised for ordinary navigations and new-window requests (`target="_blank"`, `window.open`). The default for a new-window request is `OpenExternally`; `OpenInWebView` blocks it, so no second WebView is opened. |
-| `BlazorWebViewInitializingEventArgs` | `Settings` (a copy belonging to this view alone), plus `UserDataFolder`, `BrowserExecutableFolder`, `EnvironmentOptions`, and `CoreWebView2Environment` — all before the browser exists. |
-| `BlazorWebViewInitializedEventArgs` | The browser objects before the first navigation. Settings are already applied, so this is where a switch not exposed by the package can still be set on the live `CoreWebView2.Settings`. |
-| `BlazorWebViewUnhandledExceptionEventArgs` | `Exception` and `Handled`. Raised only for failures with no awaiting caller: dropped work, a posted `async void` continuation, or a browser process that has exited. Work dispatched by application code faults its own task instead. |
-| `BrowserProcessFailedEventArgs` | The WebView2 failure kind, exit code, and `IsTerminal`. |
+| `UrlLoadingEventArgs(Uri url)` | Creates arguments for `url`; `url` cannot be `null`. |
 
-### Window and message events
+#### UrlLoadingEventArgs properties
 
-| Type | Carries |
+| Property | Description |
 | --- | --- |
-| `Win32UnhandledExceptionEventArgs` | `Exception` and `Handled`, from the window-procedure boundary. |
-| `Win32MessageEventArgs` | `Message`, `WParam`, `LParam`, and settable `Handled` / `Result`. Raised for messages no override claimed. |
-| `WindowActivatedEventArgs` | `IsActive`. |
-| `WindowSizeChangedEventArgs` | `IsMinimized`, `IsMaximized`, `ClientWidth`, and `ClientHeight`. |
-| `WindowStateChangedEventArgs` | `IsMaximized` and `IsMinimized`. |
-| `WindowDpiChangedEventArgs` | `Dpi` and `SuggestedBounds` — the rectangle suggested for the new scale, in screen pixels. |
+| `Url` | The URL being loaded. |
+| `UrlLoadingStrategy` | Gets or sets `OpenInWebView`, `OpenExternally`, or `Hide`. |
+
+#### UrlLoadingEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `CreateWithDefaultLoadingStrategy(Uri url, Uri baseUri)` | Applies the default policy: relative URLs and HTTP(S) URLs on the same origin stay in the WebView; other URLs open externally. |
+
+This event is raised for ordinary navigations and new-window requests such as `target="_blank"` and `window.open`. A
+new-window request starts with `OpenExternally`; setting `OpenInWebView` prevents a second WebView from opening.
+
+### BlazorWebViewInitializingEventArgs
+
+Configures a view's browser before it exists.
+
+#### BlazorWebViewInitializingEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `BlazorWebViewInitializingEventArgs()` | Creates arguments with a fresh `WebView2Settings` instance. |
+
+#### BlazorWebViewInitializingEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `BrowserExecutableFolder` | A fixed-version browser folder, or `null` for the system-installed runtime. |
+| `CoreWebView2Environment` | An application-created environment, or `null`. When set, it takes precedence and the view does not dispose it. |
+| `EnvironmentOptions` | Additional WebView2 environment options, or `null`. |
+| `Settings` | Gets or sets the settings for this view. The library supplies a copy of the registered template; assigning `null` is not allowed. |
+| `UserDataFolder` | The WebView2 profile folder. |
+
+### BlazorWebViewInitializedEventArgs
+
+Provides the browser objects after creation and before the first navigation.
+
+#### BlazorWebViewInitializedEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `BlazorWebViewInitializedEventArgs(IComObject<ICoreWebView2Environment> environment, IComObject<ICoreWebView2Controller> controller, IComObject<ICoreWebView2> webView, IComObject<ICoreWebView2CompositionController>? compositionController = null)` | Creates arguments with the supplied browser objects. |
+
+#### BlazorWebViewInitializedEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `CompositionController` | The composition controller, or `null` for a non-composition host. |
+| `Controller` | The browser controller. |
+| `Environment` | The WebView2 environment in use. |
+| `WebView` | The browser instance. |
+
+Settings have already been applied. This event can still change settings on the live `CoreWebView2.Settings` that the
+package does not expose.
+
+### BlazorWebViewUnhandledExceptionEventArgs
+
+Carries a failure that has no awaiting caller.
+
+#### BlazorWebViewUnhandledExceptionEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `BlazorWebViewUnhandledExceptionEventArgs(Exception exception)` | Creates arguments for `exception`; `exception` cannot be `null`. |
+
+#### BlazorWebViewUnhandledExceptionEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `Exception` | The exception. |
+| `Handled` | Set to `true` to keep the process running for this failure. |
+
+Dropped work, a posted `async void` continuation, and a browser process exit can reach this event. Work dispatched by
+application code faults its own task instead.
+
+### BrowserProcessFailedEventArgs
+
+Reports a WebView2 browser-process failure.
+
+#### BrowserProcessFailedEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `BrowserProcessFailedEventArgs(COREWEBVIEW2_PROCESS_FAILED_KIND processFailedKind, int exitCode)` | Creates arguments for a process failure. |
+
+#### BrowserProcessFailedEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `ExitCode` | The process exit code, or `0` when the runtime did not report one. |
+| `IsTerminal` | `true` when this view can never render again. |
+| `ProcessFailedKind` | The WebView2 failure kind. |
+
+#### BrowserProcessFailedEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns the failure kind and exit code. |
+
+### Win32UnhandledExceptionEventArgs
+
+Carries an exception from the window message queue.
+
+#### Win32UnhandledExceptionEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `Win32UnhandledExceptionEventArgs(Exception exception)` | Creates arguments for `exception`; `exception` cannot be `null`. |
+
+#### Win32UnhandledExceptionEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `Exception` | The exception thrown by the callback. |
+| `Handled` | Set to `true` to prevent promotion to an unhandled exception. |
+
+### Win32MessageEventArgs
+
+Reports a window message that was not claimed during routing.
+
+#### Win32MessageEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `Win32MessageEventArgs(uint message, nint wParam, nint lParam)` | Creates arguments for a window message. |
+
+#### Win32MessageEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `Handled` | Set to `true` to return `Result` instead of calling `DefWindowProcW`. |
+| `LParam` | The `lParam` message parameter as Windows delivered it. |
+| `Message` | The window message identifier. |
+| `Result` | The answer returned when `Handled` is `true`; zero by default. |
+| `WParam` | The `wParam` message parameter as Windows delivered it. |
+
+#### Win32MessageEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns the message, handled state, and result for diagnostics. |
+
+### WindowActivatedEventArgs
+
+#### WindowActivatedEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `WindowActivatedEventArgs(bool isActive)` | Creates arguments for an activation change. |
+
+#### WindowActivatedEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `IsActive` | `true` while the window receives keyboard input. |
+
+#### WindowActivatedEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns `active` or `inactive`. |
+
+### WindowSizeChangedEventArgs
+
+#### WindowSizeChangedEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `WindowSizeChangedEventArgs(bool isMinimized, bool isMaximized, int clientWidth, int clientHeight)` | Creates arguments for a client-size change. |
+
+#### WindowSizeChangedEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `ClientHeight` | The new client height in physical pixels. |
+| `ClientWidth` | The new client width in physical pixels. |
+| `IsMaximized` | Whether the window is maximized. |
+| `IsMinimized` | Whether the window is minimized. |
+
+#### WindowSizeChangedEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns the size and window state for diagnostics. |
+
+### WindowStateChangedEventArgs
+
+#### WindowStateChangedEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `WindowStateChangedEventArgs(bool isMaximized, bool isMinimized)` | Creates arguments for a minimize, maximize, or restore change. |
+
+#### WindowStateChangedEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `IsMaximized` | Whether the window is maximized; read from Windows. |
+| `IsMinimized` | Whether the window is minimized; read from Windows. |
+
+#### WindowStateChangedEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns `maximized`, `minimized`, or `normal`. |
+
+### WindowDpiChangedEventArgs
+
+#### WindowDpiChangedEventArgs constructors
+
+| Constructor | Description |
+| --- | --- |
+| `WindowDpiChangedEventArgs(uint dpi, RECT suggestedBounds)` | Creates arguments for a DPI change. |
+
+#### WindowDpiChangedEventArgs properties
+
+| Property | Description |
+| --- | --- |
+| `Dpi` | The new DPI; 96 at 100% scale. |
+| `SuggestedBounds` | The window bounds in screen coordinates, scaled for `Dpi`. The library applies these bounds before raising the event. |
+
+#### WindowDpiChangedEventArgs methods
+
+| Method | Description |
+| --- | --- |
+| `ToString()` | Returns the DPI and bounds size for diagnostics. |
+
+### Navigation policy
 
 The default navigation policy allows only HTTP(S) URLs on the application's origin, plus relative URLs. An origin consists of
 the **scheme, host, and port** together. Other schemes — `file:`, `data:`, and registered protocol handlers — are blocked
 because rendering them in the WebView would give foreign content the application's privileges. Set `UrlLoadingStrategy` to
 `OpenInWebView` in the handler to allow a URL explicitly.
 
+### External launches
+
 External launches (the `OpenExternally` outcome) use only the schemes listed in
 `WebView2Settings.ExternalLaunchSchemes` (default `http`, `https`, and `mailto`). Anything else is not launched, and a warning
 is logged.
 
 ## Browser settings
+
+### WebView2Settings
+
+`WebView2Settings` holds the application-wide settings template and each view's own copy. Its public properties are grouped
+in the tables below.
+
+#### Configuration
 
 The registered values are read once per view. Either callback configures them, and neither depends on registration order:
 
@@ -388,36 +977,35 @@ window.BlazorWebViewInitializing += (_, e) =>
 Everything is applied to the browser *before* `BlazorWebViewInitialized` fires. Handlers of that later event can still reach
 the live `CoreWebView2.Settings` for a switch this package does not expose.
 
-### Browser behavior
+#### WebView2Settings properties
+
+##### Browser behavior
 
 | Property | Default | Reason |
 | --- | --- | --- |
-| `AreDevToolsEnabled` | `false` | DevTools are disabled in shipped applications. `AddBlazorWebViewDeveloperTools()` enables them for Debug, together with the required accelerator keys. |
-| `AreDefaultContextMenusEnabled` | `false` | The desktop application provides its own right-click menu. |
-| `IsStatusBarEnabled` | `false` | The URL preview strip is browser UI, not part of an application window. |
 | `AreBrowserAcceleratorKeysEnabled` | `false` | Browser shortcuts such as Ctrl+R, F5, Ctrl+F, and Ctrl+P are disabled. Text-editing shortcuts such as Ctrl+C/V/X/A/Z remain available. |
+| `AreDefaultContextMenusEnabled` | `false` | The desktop application provides its own right-click menu. |
+| `AreDefaultScriptDialogsEnabled` | `true` | Keeps `alert`, `confirm`, and `prompt` available so a script or library can report a problem. An application that draws its own dialogs sets this to `false`. |
+| `AreDevToolsEnabled` | `false` | DevTools are disabled in shipped applications. `AddBlazorWebViewDeveloperTools()` enables them for Debug, together with the required accelerator keys. |
 | `IsBuiltInErrorPageEnabled` | `true` | A failed navigation shows its reason instead of leaving a blank window. |
-| `ZoomFactor` | `1.0` | Sets the initial zoom; user zoom controls are configured separately. |
-| `IsPasswordAutosaveEnabled` | `false` | Passwords remain in the application's chosen store, and the browser does not prompt to save them. |
 | `IsGeneralAutofillEnabled` | `false` | Browser autofill is disabled for application forms. |
+| `IsPasswordAutosaveEnabled` | `false` | Passwords remain in the application's chosen store, and the browser does not prompt to save them. |
+| `IsPinchZoomEnabled` | `false` | Prevents unintended pinch gestures from changing the page layout. |
+| `IsStatusBarEnabled` | `false` | The URL preview strip is browser UI, not part of an application window. |
 | `IsSwipeNavigationEnabled` | `false` | There is no browser navigation history for swipe gestures; page content can provide its own gestures. |
 | `IsZoomControlEnabled` | `false` | Keyboard zoom (Ctrl with `+`, `-`, or `0`) is disabled; `ZoomFactor` still sets the rendered zoom. |
-| `IsPinchZoomEnabled` | `false` | Prevents unintended pinch gestures from changing the page layout. |
-| `AreDefaultScriptDialogsEnabled` | `true` | Keeps `alert`, `confirm`, and `prompt` available so a script or library can report a problem. An application that draws its own dialogs sets this to `false`. |
+| `ZoomFactor` | `1.0` | Sets the initial zoom; user zoom controls are configured separately. |
 
-### Security and external content
+##### Security and external content
 
 | Property | Default | Reason |
 | --- | --- | --- |
-| `ExternalLaunchSchemes` | `http`, `https`, `mailto` | The only schemes passed to the operating system for an external navigation or new-window request. Others, such as `file:`, `search-ms:`, and registered protocol handlers, are not launched and a warning is logged. |
+| `AllowDownloads` | `false` | Whether a page-started download proceeds; otherwise it is blocked and logged. Files are not saved to disk without permission. |
 | `AllowedFrameOrigins` | Empty | HTTP(S) origins whose frames may load inside the page. The application's own origin and frames with no origin (`about:blank`, `data:`, or a relative path) pass; every other origin is blocked and logged. Add an entry only for content that must be embedded. |
 | `AllowPermissions` | `false` | Whether requests for camera, microphone, location, clipboard, or notifications are granted. There is no browser prompt in an application window, so a grant happens silently; the default denies. Requests and grants are logged. |
-| `AllowDownloads` | `false` | Whether a page-started download proceeds; otherwise it is blocked and logged. Files are not saved to disk without permission. |
+| `AreHostObjectsAllowed` | `false` | Host objects are a bridge into application code, so they stay off until one is registered and the switch is opened. A switch that the installed runtime does not support is skipped instead of raising an error, so an application on an older runtime keeps that runtime's behavior. |
 | `ExternalLaunchesPerMinute` | `10` (`0` = unlimited) | Rate limit for handing an address to the operating system, counted per scheme and per view. Excess launches are dropped and logged so a page cannot keep opening them. |
-
-`AreHostObjectsAllowed` defaults to `false`. Host objects are a bridge into application code, so they stay off until one is
-registered and the switch is opened. A switch that the installed runtime does not support is skipped instead of raising an
-error, so an application on an older runtime keeps that runtime's behavior.
+| `ExternalLaunchSchemes` | `http`, `https`, `mailto` | The only schemes passed to the operating system for an external navigation or new-window request. Others, such as `file:`, `search-ms:`, and registered protocol handlers, are not launched and a warning is logged. |
 
 ### Content Security Policy
 
@@ -486,8 +1074,8 @@ Win32MessageQueue.UnhandledExceptionPolicy = Win32UnhandledExceptionBehavior.Ign
   `WerSetFlags` modes. The process then finishes with exit code `0`. That dialog is why this is not the default.
 - `Ignore`: Reports the failure and keeps the application running in both build shapes.
 
-`Handled = true` keeps the process running for that failure alone; the policy decides every unclaimed failure. Process exit
-never runs on the reporting thread: `AppDomain.ProcessExit` handlers run synchronously on whichever thread calls
+`Handled = true` keeps the process running for that failure alone; the policy determines every unclaimed failure. Process
+exit never runs on the reporting thread: `AppDomain.ProcessExit` handlers run synchronously on whichever thread calls
 `Environment.Exit`, so a handler that marshals to the UI thread could wait on a pump inside its own exit call. A dedicated
 thread ends the process after a short grace.
 

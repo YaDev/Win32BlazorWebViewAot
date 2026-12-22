@@ -54,15 +54,15 @@ Content and security:
 
 ### "Cannot receive IPC messages when no page is attached"
 
-**Cause:** Blazor has not started against the page, so `[JSInvokable]` calls cannot reach it. Automatic startup mounts
-registered root components; a plain HTML page has none, and startup fails before the document is attached.
+**Cause:** Blazor has not been initialized for this page, so `[JSInvokable]` calls cannot reach it. Automatic startup
+mounts registered root components; a plain HTML page has none, and startup fails before the document is attached.
 
 **Fix:** Load the script with `autostart="false"`, then await `Blazor.start()` before making the call.
 
 ### A JS call works in Debug and returns "not found" in Release or after publish
 
-**Cause:** Blazor discovers bridge methods through reflection. If no static reference keeps them, the trimmer—the publish
-step that removes unused code—can remove them without a build warning.
+**Cause:** Blazor discovers bridge methods through reflection. If nothing in your code references these bridge methods,
+the trimmer can remove them during publishing without a build warning.
 
 **Fix:** Root the bridge type with the following attribute on `Main`:
 
@@ -76,26 +76,22 @@ step that removes unused code—can remove them without a build warning.
 
 **Cause:** Under Native AOT (ahead-of-time compilation to a native executable), a `[JSInvokable]` method that returns
 `Task<T>` where `T` is a value type can fail to send a response. Blazor uses a private generic helper created through
-reflection to box the result. If nothing keeps that helper, the exception occurs on an internal continuation that no code
-awaits. The JavaScript promise then remains pending, and `.catch()` does not run.
+reflection to box the result. If the helper is removed during publishing, Blazor cannot return the result. The failure
+occurs in an internal continuation that has no awaiting caller, so it is not reported to your code. The JavaScript promise
+remains pending, and `.catch()` is not called.
 
-**Fix:** Return `Task`, or use a reference type such as `string`, to avoid this case. If you must return a value type, root
-the required type in your application.
-
-Put this attribute on `Main`, replacing `My.Point` and `My.App` with your value type and assembly names:
+**Fix:** Return `Task` when JavaScript does not need a result, or return a reference type such as `string` when it does.
+For example:
 
 ```csharp
-[DynamicDependency(DynamicallyAccessedMemberTypes.All,
-    "Microsoft.JSInterop.Infrastructure.TaskGenericsUtil+TaskResultGetter`1[[My.Point,My.App]]",
-    "Microsoft.JSInterop")]
-private static int Main()
-{
-    // Keep your existing startup code here.
-    return 0;
-}
-```
+// No result is needed.
+[JSInvokable]
+public static Task DoWork() => Task.CompletedTask;
 
-Reference types such as `string`, `string[]`, and classes avoid this root. `Task<string>` is one example.
+// JavaScript needs a result.
+[JSInvokable]
+public static Task<string> GetMessage() => Task.FromResult("Hello");
+```
 
 ### Which types can cross between JavaScript and .NET?
 
@@ -283,7 +279,7 @@ using var window = new BlazorWebViewWindow("My App") { Width = 900, Height = 600
 
 **Cause:** When no origin is specified, the first window is placed near the desktop's top-left corner. Later windows are
 offset by about 25 device-independent pixels (DIPs) on both axes, so they overlap. DIPs scale with display settings; at
-175% scale, the offset is about 44 physical pixels. The offset continues from existing default-position windows rather
+175% scale, the offset is about 44 screen pixels. The offset continues from existing default-position windows rather
 than restarting for each process.
 
 **Fix:** Use `Center()` to center a window on its monitor's work area, or use `Move(x, y)` and the constructor's `rect`
