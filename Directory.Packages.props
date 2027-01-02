@@ -22,9 +22,9 @@
 
   <ItemGroup Label="What the library is built on">
     <!-- Blazor Hybrid IPC (WebViewManager, RootComponent). Pinned to the servicing release the AOT verification runs against. -->
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebView" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebView" Version="10.0.16" />
     <!-- Reads the static content this package embeds at publish time; see build/Win32BlazorWebViewAot.targets. -->
-    <PackageVersion Include="Microsoft.Extensions.FileProviders.Embedded" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.FileProviders.Embedded" Version="10.0.16" />
     <!-- The COM bindings for WebView2 (DirectN-based, no reflection). -->
     <PackageVersion Include="WebView2Aot" Version="1.7.0" />
     <!-- Only redistributed for its native WebView2Loader.dll; no managed asset reaches a consumer. Pinned, not floating: the
@@ -35,13 +35,13 @@
 
   <ItemGroup Label="Shared by samples and tests">
     <!-- The Razor class library of the lifetime harness needs the component primitives without the WebView transport. -->
-    <PackageVersion Include="Microsoft.AspNetCore.Components.Web" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
     <!-- Logging providers the sample apps and the harness configure explicitly. Was 10.0.0 in the samples — that drift is what
          this file exists to prevent; both now take the library's servicing release. -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.16" />
     <!-- Used by the unit suite to stand a real content root on disk for host-page resolution tests. -->
-    <PackageVersion Include="Microsoft.Extensions.FileProviders.Physical" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.FileProviders.Physical" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup Label="Unit test tooling">
