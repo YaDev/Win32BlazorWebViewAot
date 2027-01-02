@@ -5,11 +5,23 @@ This file records changes by release. For current setup instructions, see [START
 
 ## Releases
 
+- [v1.2.2](#v122)
 - [v1.2.1](#v121)
 - [v1.2.0](#v120)
 - [v1.1.1](#v111)
 - [v1.1.0](#v110)
 - [v1.0.0](#v100)
+
+## v1.2.2
+
+### Security
+
+- Updated the Microsoft .NET 10 package versions to 10.0.16 to address GHSA-rqwp-67g9-2w53 (CVE-2026-136568), a
+  high-severity denial-of-service vulnerability in ASP.NET Core validation. This includes
+  `Microsoft.AspNetCore.Components.WebView`, `Microsoft.AspNetCore.Components.Web`,
+  `Microsoft.Extensions.FileProviders.Embedded`, `Microsoft.Extensions.FileProviders.Physical`, and the logging packages
+  used by the samples and tests.
+
 
 ## v1.2.1
 
